@@ -9,7 +9,7 @@ import urllib.parse
 
 from concurrent.futures import ThreadPoolExecutor
 
-from . import bmc, scanner
+from . import autoinstall, bmc, scanner
 from .config import Config
 from .storage import Storage
 
@@ -36,6 +36,7 @@ class ScanService:
         self._stop = threading.Event()
         self._clock = threading.Lock()
         self._collecting: set[str] = set()
+        self._installing: set[str] = set()
 
     @property
     def collecting(self) -> list[str]:
@@ -62,6 +63,30 @@ class ScanService:
             return {"error": "Не заданы логин и пароль"}
         log.info("Виртуальный носитель %s: %s %s", ip, op, url or "")
         return bmc.media(ip, creds[0], creds[1], op, url, boot_once, timeout=self.cfg.bmc.timeout)
+
+    def autoinstall(self, ip: str, image: str, params: dict) -> dict:
+        """Собирает образ автоустановки из boot.iso, подключает его к BMC и включает разовую загрузку с CD."""
+        if not self.creds_for(ip):
+            return {"error": "Не заданы логин и пароль"}
+        with self._clock:
+            if ip in self._installing:
+                return {"error": "Для этого сервера образ уже собирается"}
+            self._installing.add(ip)
+        try:
+            log.info("Автоустановка %s: сборка образа из %s", ip, image)
+            try:
+                name = autoinstall.make_image(self.cfg.iso.dir, image, ip, params, self.cfg.iso.alma_repo)
+            except autoinstall.BuildError as e:
+                return {"error": f"Сборка образа: {e}"}
+            res = self.media(ip, "insert", self.iso_url(ip, name), True)
+            if "error" in res:
+                autoinstall.cleanup(self.cfg.iso.dir, ip=ip)
+                return res
+            res["message"] = "Образ автоустановки собран и подключён. Перезагрузите сервер — установка начнётся сама"
+            return res
+        finally:
+            with self._clock:
+                self._installing.discard(ip)
 
     def collect_async(self, ips: list[str]) -> tuple[bool, str]:
         """Сбор данных с BMC в фоне: по одной попытке входа на каждый."""

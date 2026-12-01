@@ -14,7 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from . import isoserver
+from . import autoinstall, isoserver
 from .config import Config
 from .service import ScanService
 from .storage import Storage
@@ -184,9 +184,37 @@ def make_handler(cfg: Config, storage: Storage, service: ScanService):
                     self._json({"ok": False, "message": "Укажите файл из библиотеки или URL образа (http/https)"}, 400)
                     return
             res = service.media(ip, op, url, bool(body.get("boot_once")))
+            if op == "eject" and "error" not in res and cfg.iso.dir:
+                autoinstall.cleanup(cfg.iso.dir, ip=ip)  # собранный образ с хешем пароля больше не нужен
             ok = "error" not in res
             self._json({"ok": ok, "message": res.get("error") or res.get("message", ""),
                         "media": res.get("media", []), "url": url}, 200 if ok else 502)
+
+        def _autoinstall(self, body: dict) -> None:
+            ip = str(body.get("ip", ""))
+            if not storage.host_exists(ip):
+                self._json({"ok": False, "message": "Хост не найден"}, 404)
+                return
+            if not cfg.iso.dir:
+                self._json({"ok": False, "message": "Библиотека образов выключена (IPMI_ISO_DIR)"}, 400)
+                return
+            if body.get("confirm") is not True:
+                self._json({"ok": False, "message": "Подтвердите, что диск будет стёрт"}, 400)
+                return
+            known = {f["name"] for f in isoserver.list_files(cfg.iso.dir)}
+            image = body.get("image")
+            if not isinstance(image, str) or image not in known or image.startswith(autoinstall.PREFIX):
+                self._json({"ok": False, "message": "Выберите boot.iso AlmaLinux 10 из библиотеки"}, 400)
+                return
+            try:
+                clean = autoinstall.validate(body)
+            except ValueError as e:
+                self._json({"ok": False, "message": str(e)}, 400)
+                return
+            res = service.autoinstall(ip, image, clean)
+            ok = "error" not in res
+            self._json({"ok": ok, "message": res.get("error") or res.get("message", ""),
+                        "media": res.get("media", [])}, 200 if ok else 502)
 
         def _collect(self, body: dict) -> None:
             if body.get("all"):
@@ -218,6 +246,7 @@ def make_handler(cfg: Config, storage: Storage, service: ScanService):
             elif path == "/api/iso":
                 ip = parse_qs(urlparse(self.path).query).get("ip", [None])[0]
                 files = isoserver.list_files(cfg.iso.dir) if cfg.iso.dir else []
+                files = [f for f in files if not f["name"].startswith(autoinstall.PREFIX)]  # собранные образы скрыты
                 for f in files:
                     f["url"] = service.iso_url(ip, f["name"])
                 self._json({"enabled": bool(cfg.iso.dir), "port": cfg.iso.port,
@@ -261,7 +290,7 @@ def make_handler(cfg: Config, storage: Storage, service: ScanService):
                 ok = storage.set_meta(str(body.get("ip", "")), name if isinstance(name, str) else None,
                                       note if isinstance(note, str) else None)
                 self._json({"ok": ok}, 200 if ok else 404)
-            elif path in ("/api/creds", "/api/collect", "/api/media"):
+            elif path in ("/api/creds", "/api/collect", "/api/media", "/api/autoinstall"):
                 # без пароля панели принимать пароли BMC можно только на loopback
                 if not cfg.web.password and cfg.web.listen not in ("127.0.0.1", "localhost", "::1"):
                     self._json({"error": "Вход в BMC отключён: задайте пароль панели (web.password)"}, 403)
@@ -270,6 +299,8 @@ def make_handler(cfg: Config, storage: Storage, service: ScanService):
                     self._creds(body)
                 elif path == "/api/media":
                     self._media(body)
+                elif path == "/api/autoinstall":
+                    self._autoinstall(body)
                 else:
                     self._collect(body)
             elif path == "/api/iso/delete":

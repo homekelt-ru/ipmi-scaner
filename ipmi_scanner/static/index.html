@@ -141,6 +141,23 @@
       <button class="ghost" id="isoStatus">Статус</button>
     </div>
   </div>
+  <div id="aiBox" class="vm" hidden>
+    <div class="muted" style="margin-bottom:6px">Автоустановка AlmaLinux 10 (UEFI и BIOS, Minimal, /boot 1 ГБ, остальное — /)</div>
+    <div class="dlg-form">
+      <select id="aiImage"><option value="">— boot.iso AlmaLinux 10 из библиотеки —</option></select>
+      <input id="aiAddr" type="text" placeholder="IP сервера: 192.168.1.10" autocomplete="off" spellcheck="false">
+      <input id="aiMask" type="text" placeholder="маска: 255.255.255.0 или 24" autocomplete="off" spellcheck="false">
+      <input id="aiGw" type="text" placeholder="шлюз" autocomplete="off" spellcheck="false">
+      <input id="aiDns" type="text" placeholder="DNS (через пробел), по умолчанию 1.1.1.1" autocomplete="off" spellcheck="false">
+      <input id="aiHost" type="text" placeholder="hostname: alma10.local" autocomplete="off" spellcheck="false">
+      <input id="aiPass" type="password" placeholder="пароль root (от 8 символов)" autocomplete="new-password">
+      <input id="aiDisk" type="text" placeholder="диск (пусто — первый внутренний): sda" autocomplete="off" spellcheck="false">
+      <input id="aiIface" type="text" placeholder="интерфейс (пусто — первый с линком): eno1" autocomplete="off" spellcheck="false">
+    </div>
+    <label><input type="checkbox" id="aiConfirm"> Диск сервера будет полностью стёрт — я понимаю</label>
+    <div class="dlg-actions"><button id="aiGo">Собрать образ и подключить</button></div>
+    <div id="aiMsg" class="muted" style="min-height:1.4em"></div>
+  </div>
   <div id="dlgInfo"></div>
 </dialog>
 
@@ -238,7 +255,7 @@ async function refresh() {
 function renderDlg() {
   if (!dlgIp) return;
   const h = hosts.find(x => x.ip === dlgIp); if (!h) return;
-  $("#isoBox").hidden = !(h.has_creds || defaultCreds);
+  $("#isoBox").hidden = $("#aiBox").hidden = !(h.has_creds || defaultCreds);
   let html = "";
   if (h.info_error) html += `<div class="bad" style="margin-bottom:8px">${esc(h.info_error)}</div>`;
   if (collecting.includes(dlgIp)) html += '<div class="muted">Собираю данные…</div>';
@@ -280,9 +297,31 @@ let dlgFiles = [], isoLib = { enabled: false, files: [] };
 async function loadIso() {
   const r = await api("/api/iso?ip=" + encodeURIComponent(dlgIp || ""));
   dlgFiles = r.files || [];
+  aiPick();
   $("#isoFile").innerHTML = '<option value="">' + (r.enabled ? "— образ из библиотеки —" : "библиотека выключена (IPMI_ISO_DIR)") + "</option>" +
     dlgFiles.map(f => `<option value="${esc(f.name)}">${esc(f.name)} (${(f.size / 1048576).toFixed(0)} МБ)</option>`).join("");
 }
+const aiPick = () => {
+  const cur = $("#aiImage").value;
+  $("#aiImage").innerHTML = '<option value="">— boot.iso AlmaLinux 10 из библиотеки —</option>' +
+    dlgFiles.map(f => `<option value="${esc(f.name)}">${esc(f.name)} (${(f.size / 1048576).toFixed(0)} МБ)</option>`).join("");
+  const guess = dlgFiles.find(f => /boot/i.test(f.name));
+  $("#aiImage").value = cur || (guess ? guess.name : "");
+};
+$("#aiGo").onclick = async () => {
+  const msg = $("#aiMsg"), v = id => $(id).value.trim();
+  if (!$("#aiImage").value) { msg.innerHTML = '<span class="bad">Выберите boot.iso (загрузите его в библиотеку образов)</span>'; return; }
+  if (!$("#aiConfirm").checked) { msg.innerHTML = '<span class="bad">Подтвердите стирание диска</span>'; return; }
+  if (!(await saveCreds())) return;
+  msg.textContent = "Собираю образ и подключаю к BMC (до минуты)…"; $("#aiGo").disabled = true;
+  try {
+    const r = await api("/api/autoinstall", { ip: dlgIp, image: $("#aiImage").value, confirm: true,
+      address: v("#aiAddr"), netmask: v("#aiMask"), gateway: v("#aiGw"), dns: v("#aiDns"), hostname: v("#aiHost"),
+      password: $("#aiPass").value, disk: v("#aiDisk"), iface: v("#aiIface") });
+    msg.innerHTML = r.ok ? `<span>${esc(r.message)}</span>` : `<span class="bad">${esc(r.message || r.error || "Ошибка")}</span>`;
+    if (r.ok) { $("#aiPass").value = ""; $("#aiConfirm").checked = false; showMedia(r); }
+  } finally { $("#aiGo").disabled = false; }
+};
 $("#isoFile").onchange = () => { const f = dlgFiles.find(x => x.name === $("#isoFile").value); $("#isoUrl").value = f ? f.url : ""; };
 
 const mb = n => n >= 1073741824 ? (n / 1073741824).toFixed(2) + " ГБ" : (n / 1048576).toFixed(1) + " МБ";

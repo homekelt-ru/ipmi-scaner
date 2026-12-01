@@ -12,7 +12,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     IPMI_ISO_PORT=8624
 
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ipmitool \
+ && apt-get install -y --no-install-recommends ipmitool xorriso mtools \
  && rm -rf /var/lib/apt/lists/* \
  && useradd --system --uid 10623 --home-dir /app --shell /usr/sbin/nologin scanner \
  && mkdir -p /data && chown scanner /data

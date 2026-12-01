@@ -41,6 +41,8 @@ class IsoConfig:
     listen: str = "0.0.0.0"
     max_gb: float = 20.0  # лимит размера одного загружаемого образа
     host: str = ""  # адрес сервиса, который увидит BMC; пусто — определить автоматически
+    # репозиторий AlmaLinux для автоустановки (boot.iso ставит пакеты по сети)
+    alma_repo: str = "https://repo.almalinux.org/almalinux/10"
 
 
 @dataclass
@@ -73,6 +75,7 @@ _ENV = {
     "IPMI_ISO_LISTEN": ("iso", "listen", str),
     "IPMI_ISO_HOST": ("iso", "host", str),
     "IPMI_ISO_MAX_GB": ("iso", "max_gb", float),
+    "IPMI_ALMA_REPO": ("iso", "alma_repo", str),
     "IPMI_BMC_MAX_PARALLEL": ("bmc", "max_parallel", int),
 }
 
