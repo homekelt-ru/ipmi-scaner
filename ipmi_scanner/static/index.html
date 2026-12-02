@@ -63,6 +63,32 @@
   #msg { min-height: 1.4em; margin-top: 8px; }
   .del { background: none; border: none; color: var(--muted); padding: 0 4px; cursor: pointer; }
   .del:hover { color: var(--bad); }
+  dialog { width: min(760px, 96vw); max-height: 92vh; overflow-y: auto; }
+  .dlg-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 10px; }
+  .dlg-head h2 { margin: 0; }
+  .tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--line); margin-bottom: 14px; }
+  .tabs button { background: none; border: none; border-bottom: 2px solid transparent; border-radius: 0; color: var(--muted); padding: 8px 14px; margin-bottom: -1px; }
+  .tabs button.on { color: var(--accent); border-bottom-color: var(--accent); font-weight: 600; }
+  .tabs button:disabled { opacity: .4; }
+  .tabpane { min-height: 120px; }
+  fieldset { border: 1px solid var(--line); border-radius: 8px; margin: 0 0 12px; padding: 10px 12px 12px; min-width: 0; }
+  fieldset legend { padding: 0 6px; font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px 12px; }
+  .f { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+  .f > span { font-size: 12px; color: var(--muted); }
+  .f > small { font-size: 11px; color: var(--muted); opacity: .85; }
+  .f input, .f select { flex: none; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--text); font: inherit; min-width: 0; width: 100%; }
+  .f input:focus, .f select:focus { outline: 2px solid color-mix(in srgb, var(--accent) 45%, transparent); border-color: var(--accent); }
+  .f.wide { grid-column: 1 / -1; }
+  .info { background: var(--chip); border-radius: 8px; padding: 10px 12px; margin-bottom: 12px; font-size: 13px; }
+  .info ul { margin: 4px 0 0; padding-left: 18px; }
+  .warnbox { border: 1px solid var(--warn); border-radius: 8px; padding: 8px 12px; margin: 0 0 12px; color: var(--warn); display: flex; gap: 8px; align-items: flex-start; }
+  .warnbox input { margin-top: 3px; }
+  .result { border-radius: 8px; padding: 10px 12px; margin-top: 12px; font-size: 13px; }
+  .result.ok { border: 1px solid var(--ok); } .result.err { border: 1px solid var(--bad); color: var(--bad); }
+  .result ol { margin: 6px 0 0; padding-left: 18px; }
+  .spin { display: inline-block; width: 12px; height: 12px; border: 2px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: sp .8s linear infinite; vertical-align: -2px; margin-right: 6px; }
+  @keyframes sp { to { transform: rotate(360deg); } }
 </style>
 </head>
 <body>
@@ -116,49 +142,75 @@
 </div>
 
 <dialog id="dlg">
-  <h2 id="dlgTitle"></h2>
-  <div class="dlg-form">
-    <input id="dlgUser" type="text" placeholder="логин BMC" autocomplete="off" spellcheck="false">
-    <input id="dlgPass" type="password" placeholder="пароль" autocomplete="new-password">
+  <div class="dlg-head"><h2 id="dlgTitle"></h2><button class="ghost sm" id="dlgClose">Закрыть</button></div>
+  <div class="tabs" role="tablist">
+    <button data-tab="tabInfo" class="on">Сервер</button>
+    <button data-tab="isoBox">Виртуальный CD</button>
+    <button data-tab="aiBox">Автоустановка</button>
   </div>
-  <div class="dlg-actions">
-    <button id="dlgGo">Сохранить и собрать</button>
-    <button class="ghost" id="dlgForget">Забыть логин</button>
-    <button class="ghost" id="dlgClose">Закрыть</button>
-  </div>
-  <div id="dlgMsg" class="muted" style="min-height:1.4em"></div>
-  <div id="isoBox" class="vm" hidden>
-    <div class="muted" style="margin-bottom:6px">Виртуальный CD/DVD</div>
-    <div id="vmStatus" style="margin-bottom:8px;min-height:1.4em"></div>
-    <div class="dlg-form">
-      <select id="isoFile"><option value="">— образ из библиотеки —</option></select>
-      <input id="isoUrl" type="text" placeholder="или URL: http://host/os.iso" autocomplete="off" spellcheck="false">
+
+  <div id="tabInfo" class="tabpane">
+    <div class="grid" style="margin-bottom:10px">
+      <label class="f"><span>Логин BMC</span><input id="dlgUser" type="text" autocomplete="off" spellcheck="false"></label>
+      <label class="f"><span>Пароль BMC</span><input id="dlgPass" type="password" autocomplete="new-password"></label>
     </div>
-    <label><input type="checkbox" id="isoBoot"> Загрузиться с образа при следующей перезагрузке</label>
+    <div class="dlg-actions">
+      <button id="dlgGo">Сохранить и собрать данные</button>
+      <button class="ghost" id="dlgForget">Забыть логин</button>
+    </div>
+    <div id="dlgMsg" class="muted" style="min-height:1.4em"></div>
+    <div id="dlgInfo"></div>
+  </div>
+
+  <div id="isoBox" class="tabpane" hidden>
+    <div id="vmStatus" style="margin-bottom:10px;min-height:1.4em"></div>
+    <fieldset><legend>Образ</legend>
+      <div class="grid">
+        <label class="f"><span>Из библиотеки</span><select id="isoFile"><option value="">— образ из библиотеки —</option></select></label>
+        <label class="f"><span>Или URL образа</span><input id="isoUrl" type="text" placeholder="http://host/os.iso" autocomplete="off" spellcheck="false"></label>
+      </div>
+    </fieldset>
+    <label style="display:block;margin-bottom:10px"><input type="checkbox" id="isoBoot"> Загрузиться с образа при следующей перезагрузке</label>
     <div class="dlg-actions">
       <button id="isoInsert">Подключить</button>
       <button class="ghost" id="isoEject">Отключить</button>
       <button class="ghost" id="isoStatus">Статус</button>
     </div>
   </div>
-  <div id="aiBox" class="vm" hidden>
-    <div class="muted" style="margin-bottom:6px">Автоустановка AlmaLinux 10 (UEFI и BIOS, Minimal, /boot 1 ГБ, остальное — /)</div>
-    <div class="dlg-form">
-      <select id="aiImage"><option value="">— boot.iso AlmaLinux 10 из библиотеки —</option></select>
-      <input id="aiAddr" type="text" placeholder="IP сервера: 192.168.1.10" autocomplete="off" spellcheck="false">
-      <input id="aiMask" type="text" placeholder="маска: 255.255.255.0 или 24" autocomplete="off" spellcheck="false">
-      <input id="aiGw" type="text" placeholder="шлюз" autocomplete="off" spellcheck="false">
-      <input id="aiDns" type="text" placeholder="DNS (через пробел), по умолчанию 1.1.1.1" autocomplete="off" spellcheck="false">
-      <input id="aiHost" type="text" placeholder="hostname: alma10.local" autocomplete="off" spellcheck="false">
-      <input id="aiPass" type="password" placeholder="пароль root (от 8 символов)" autocomplete="new-password">
-      <input id="aiDisk" type="text" placeholder="диск (пусто — первый внутренний): sda" autocomplete="off" spellcheck="false">
-      <input id="aiIface" type="text" placeholder="интерфейс (пусто — первый с линком): eno1" autocomplete="off" spellcheck="false">
-    </div>
-    <label><input type="checkbox" id="aiConfirm"> Диск сервера будет полностью стёрт — я понимаю</label>
+
+  <div id="aiBox" class="tabpane" hidden>
+    <div class="info"><b>AlmaLinux 10, Minimal Install</b> — установка без участия человека. UEFI и BIOS определяются сами.
+      <ul><li>Разделы: <span class="mono">/boot</span> 1 ГБ, всё остальное — <span class="mono">/</span> (xfs)</li>
+          <li>Пакеты ставятся по сети, SSH включён (root по паролю)</li></ul></div>
+    <fieldset><legend>Образ загрузки</legend>
+      <label class="f"><span>boot.iso из библиотеки</span><select id="aiImage"><option value="">— выберите образ —</option></select>
+        <small>Для старых процессоров (Xeon E5 v1/v2, Gen8) нужен образ <b>x86_64_v2</b>.</small></label>
+    </fieldset>
+    <fieldset><legend>Сеть сервера</legend>
+      <div class="grid">
+        <label class="f"><span>IP-адрес</span><input id="aiAddr" type="text" placeholder="192.168.1.10" autocomplete="off" spellcheck="false"></label>
+        <label class="f"><span>Маска</span><input id="aiMask" type="text" value="255.255.255.0" autocomplete="off" spellcheck="false"></label>
+        <label class="f"><span>Шлюз</span><input id="aiGw" type="text" placeholder="192.168.1.1" autocomplete="off" spellcheck="false"></label>
+        <label class="f"><span>DNS</span><input id="aiDns" type="text" placeholder="1.1.1.1 8.8.8.8" autocomplete="off" spellcheck="false"></label>
+      </div>
+    </fieldset>
+    <fieldset><legend>Система</legend>
+      <div class="grid">
+        <label class="f"><span>Имя хоста</span><input id="aiHost" type="text" placeholder="alma10.local" autocomplete="off" spellcheck="false"></label>
+        <label class="f"><span>Пароль root</span><input id="aiPass" type="password" placeholder="от 8 символов" autocomplete="new-password"></label>
+      </div>
+    </fieldset>
+    <details style="margin-bottom:12px"><summary class="muted" style="cursor:pointer;margin-bottom:8px">Дополнительно: диск, интерфейс, часовой пояс</summary>
+      <div class="grid">
+        <label class="f"><span>Диск</span><input id="aiDisk" type="text" placeholder="пусто — первый внутренний" autocomplete="off" spellcheck="false"><small>например sda или nvme0n1</small></label>
+        <label class="f"><span>Сетевой интерфейс</span><input id="aiIface" type="text" placeholder="пусто — первый с линком" autocomplete="off" spellcheck="false"><small>например eno1</small></label>
+        <label class="f"><span>Часовой пояс</span><input id="aiTz" type="text" placeholder="Europe/Moscow" autocomplete="off" spellcheck="false"></label>
+      </div>
+    </details>
+    <label class="warnbox"><input type="checkbox" id="aiConfirm"><span>Диск сервера будет <b>полностью стёрт</b>. Я понимаю и подтверждаю.</span></label>
     <div class="dlg-actions"><button id="aiGo">Собрать образ и подключить</button></div>
-    <div id="aiMsg" class="muted" style="min-height:1.4em"></div>
+    <div id="aiMsg"></div>
   </div>
-  <div id="dlgInfo"></div>
 </dialog>
 
 <script>
@@ -255,7 +307,9 @@ async function refresh() {
 function renderDlg() {
   if (!dlgIp) return;
   const h = hosts.find(x => x.ip === dlgIp); if (!h) return;
-  $("#isoBox").hidden = $("#aiBox").hidden = !(h.has_creds || defaultCreds);
+  const canVm = h.has_creds || defaultCreds;
+  document.querySelectorAll('.tabs button:not([data-tab="tabInfo"])').forEach(b => b.disabled = !canVm);
+  if (!canVm && curTab !== "tabInfo") showTab("tabInfo");
   let html = "";
   if (h.info_error) html += `<div class="bad" style="margin-bottom:8px">${esc(h.info_error)}</div>`;
   if (collecting.includes(dlgIp)) html += '<div class="muted">Собираю данные…</div>';
@@ -274,6 +328,19 @@ function renderDlg() {
   }
   $("#dlgInfo").innerHTML = html;
 }
+let curTab = "tabInfo";
+function showTab(id) {
+  curTab = id;
+  document.querySelectorAll(".tabs button").forEach(b => b.classList.toggle("on", b.dataset.tab === id));
+  document.querySelectorAll(".tabpane").forEach(p => p.hidden = p.id !== id);
+}
+document.querySelector(".tabs").addEventListener("click", e => { const b = e.target.closest("button[data-tab]"); if (b && !b.disabled) showTab(b.dataset.tab); });
+const AI_KEYS = { address: "#aiAddr", netmask: "#aiMask", gateway: "#aiGw", dns: "#aiDns", hostname: "#aiHost", disk: "#aiDisk", iface: "#aiIface", timezone: "#aiTz" };
+function aiRestore() {  // последние введённые сетевые параметры для этого BMC (без пароля)
+  let saved = {}; try { saved = JSON.parse(localStorage.getItem("ai:" + dlgIp) || "{}"); } catch { }
+  for (const [k, sel] of Object.entries(AI_KEYS)) if (k in saved || k !== "netmask") $(sel).value = saved[k] ?? (k === "netmask" ? "255.255.255.0" : "");
+}
+function aiSave() { try { localStorage.setItem("ai:" + dlgIp, JSON.stringify(Object.fromEntries(Object.entries(AI_KEYS).map(([k, sel]) => [k, $(sel).value.trim()])))); } catch { } }
 function openDlg(ip) {
   const h = hosts.find(x => x.ip === ip); if (!h) return;
   dlgIp = ip;
@@ -283,7 +350,8 @@ function openDlg(ip) {
   $("#dlgPass").placeholder = h.has_creds ? "сохранён — оставьте пустым" : (defaultCreds ? "пусто — стандартный" : "пароль");
   $("#dlgMsg").textContent = "";
   $("#vmStatus").textContent = ""; $("#isoUrl").value = ""; $("#isoBoot").checked = false;
-  loadIso(); renderDlg(); $("#dlg").showModal();
+  $("#aiMsg").innerHTML = ""; $("#aiPass").value = ""; $("#aiConfirm").checked = false; aiRestore();
+  showTab("tabInfo"); loadIso(); renderDlg(); $("#dlg").showModal();
 }
 async function saveCreds() {
   const user = $("#dlgUser").value.trim();
@@ -310,17 +378,24 @@ const aiPick = () => {
 };
 $("#aiGo").onclick = async () => {
   const msg = $("#aiMsg"), v = id => $(id).value.trim();
-  if (!$("#aiImage").value) { msg.innerHTML = '<span class="bad">Выберите boot.iso (загрузите его в библиотеку образов)</span>'; return; }
-  if (!$("#aiConfirm").checked) { msg.innerHTML = '<span class="bad">Подтвердите стирание диска</span>'; return; }
+  const fail = t => { msg.innerHTML = `<div class="result err">${esc(t)}</div>`; };
+  if (!$("#aiImage").value) return fail("Выберите boot.iso (загрузите его в библиотеку образов на главной странице).");
+  if (!$("#aiConfirm").checked) return fail("Подтвердите, что диск сервера будет стёрт.");
   if (!(await saveCreds())) return;
-  msg.textContent = "Собираю образ и подключаю к BMC (до минуты)…"; $("#aiGo").disabled = true;
+  msg.innerHTML = '<div class="result"><span class="spin"></span>Собираю образ и подключаю к BMC — это может занять несколько минут, не закрывайте окно…</div>';
+  $("#aiGo").disabled = true;
   try {
     const r = await api("/api/autoinstall", { ip: dlgIp, image: $("#aiImage").value, confirm: true,
       address: v("#aiAddr"), netmask: v("#aiMask"), gateway: v("#aiGw"), dns: v("#aiDns"), hostname: v("#aiHost"),
-      password: $("#aiPass").value, disk: v("#aiDisk"), iface: v("#aiIface") });
-    msg.innerHTML = r.ok ? `<span>${esc(r.message)}</span>` : `<span class="bad">${esc(r.message || r.error || "Ошибка")}</span>`;
-    if (r.ok) { $("#aiPass").value = ""; $("#aiConfirm").checked = false; showMedia(r); }
-  } finally { $("#aiGo").disabled = false; }
+      password: $("#aiPass").value, disk: v("#aiDisk"), iface: v("#aiIface"), timezone: v("#aiTz") });
+    if (!r.ok) return fail(r.message || r.error || "Ошибка");
+    aiSave(); $("#aiPass").value = ""; $("#aiConfirm").checked = false; showMedia(r);
+    msg.innerHTML = `<div class="result ok"><b>Образ собран и подключён к виртуальному CD.</b><ol>
+      <li>Перезагрузите сервер (iLO → Power → Reset или из ОС) — загрузка пойдёт с образа.</li>
+      <li>Дождитесь окончания установки, сервер перезагрузится сам. На Gen8 загрузка с виртуального CD идёт долго (до 15 минут).</li>
+      <li>Затем нажмите «Отключить» на вкладке «Виртуальный CD» и войдите: <span class="mono">ssh root@${esc(v("#aiAddr"))}</span></li></ol></div>`;
+  } catch (e) { fail("Нет ответа от сервиса (сборка могла быть прервана): " + e); }
+  finally { $("#aiGo").disabled = false; }
 };
 $("#isoFile").onchange = () => { const f = dlgFiles.find(x => x.name === $("#isoFile").value); $("#isoUrl").value = f ? f.url : ""; };
 
