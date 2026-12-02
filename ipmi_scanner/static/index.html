@@ -157,6 +157,7 @@
   .srv .note:hover { border-bottom-color: var(--line); }
   .srv .note:focus { border-bottom-color: var(--accent); outline: none; background: var(--bg); }
   .srv .note.nm { margin-bottom: 0; }
+  .bmcbtn { min-width: 108px; }
   .hw div.m { margin-top: 1px; }
   .hw .sub { line-height: 1.35; }
 </style>
@@ -355,9 +356,9 @@ function render() {
     return `<tr class="${h.online ? "" : "offline"}">
       <td class="ipcell"><span class="dot" title="${h.online ? "в сети" : "не ответил в последнем скане"}"></span><a class="mono" href="https://${esc(h.ip)}/" target="_blank" rel="noopener">${esc(h.ip)}</a><div class="mono sub">${esc(h.mac || "")}</div></td>
       <td class="srv"><input class="note nm" data-f="name" data-ip="${esc(h.ip)}" value="${esc(h.name)}" maxlength="100" placeholder="название"><input class="note" data-f="note" data-ip="${esc(h.ip)}" value="${esc(h.note)}" maxlength="500" placeholder="комментарий"></td>
-      <td class="wrapc hw">${vendor || model ? `<div><b>${esc(vendor || "")}</b>${model ? " " + esc(model) : ""}</div>` : '<span class="muted">—</span>'}${hwLines(h)}</td>
+      <td class="wrapc hw">${vendor || model ? `<div><b>${esc(vendor || "")}</b>${model && model !== vendor ? " " + esc(model.startsWith(vendor || "\0") ? model.slice(vendor.length).trim() : model) : ""}</div>` : '<span class="muted">—</span>'}${hwLines(h)}</td>
       <td title="${esc(authTitle(i))}"><div class="tags"><span class="pill info">IPMI ${esc(ver)}</span>${rf ? `<span class="pill" title="Redfish ${esc(rf.version || "")}">Redfish</span>` : ""}${i && i.auth_none ? '<span class="pill bad" title="BMC допускает вход без пароля">без пароля</span>' : ""}</div></td>
-      <td><div class="bmccell"><div class="line">${power ? `<span class="pill ${power === "On" ? "ok" : power === "Off" ? "off" : "warn"}">${esc(power)}</span>` : ""}<button class="ghost sm bmcbtn" data-ip="${esc(h.ip)}">${busy ? "…" : h.info ? "Управление" : has ? "Собрать" : "Войти"}</button></div>${h.info_error ? `<div class="err" title="${esc(h.info_error)}">⚠ ${esc(h.info_error)}</div>` : ""}</div></td>
+      <td><div class="bmccell"><div class="line"><button class="ghost sm bmcbtn" data-ip="${esc(h.ip)}">${busy ? "…" : h.info ? "Управление" : has ? "Собрать" : "Войти"}</button>${power ? `<span class="pill ${power === "On" ? "ok" : power === "Off" ? "off" : "warn"}">${esc(power)}</span>` : ""}</div>${h.info_error ? `<div class="err" title="${esc(h.info_error)}">⚠ ${esc(h.info_error)}</div>` : ""}</div></td>
       <td title="Впервые: ${esc(fmt(h.first_seen))}&#10;Последний ответ: ${esc(fmt(h.last_seen))}">${esc(ago(h.last_seen))}</td>
       <td><button class="del" data-ip="${esc(h.ip)}" title="Удалить из списка">✕</button></td>
     </tr>`;
