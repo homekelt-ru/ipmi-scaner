@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 @dataclass
 class ScanConfig:
     networks: list[str] = field(default_factory=list)
-    interval_minutes: int = 60
+    interval_minutes: int = 0  # 0 — только вручную (кнопка «Сканировать»)
     timeout: float = 1.5
     retries: int = 1
     rate: int = 1000
