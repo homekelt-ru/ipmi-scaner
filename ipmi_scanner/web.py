@@ -216,6 +216,38 @@ def make_handler(cfg: Config, storage: Storage, service: ScanService):
             self._json({"ok": ok, "message": res.get("error") or res.get("message", ""),
                         "media": res.get("media", [])}, 200 if ok else 502)
 
+        def _tunnel(self, body: dict) -> None:
+            """Временный туннель до веб-интерфейса BMC: ссылка https://<адрес панели>:<порт>/ только для этого клиента."""
+            ip, op = str(body.get("ip", "")), body.get("action")
+            if not storage.host_exists(ip):
+                self._json({"ok": False, "message": "Хост не найден"}, 404)
+                return
+            if op not in ("open", "close", "status"):
+                self._json({"ok": False, "message": "action: open | close | status"}, 400)
+                return
+            client = self.client_address[0]
+            if op == "close":
+                n = service.tunnels.close(ip, client)
+                self._json({"ok": True, "message": "Туннель закрыт" if n else "Туннель не был открыт"})
+                return
+            if op == "status":
+                t = service.tunnels.get(ip, client)
+            else:
+                t, err = service.tunnels.open(ip, client)
+                if not t:
+                    self._json({"ok": False, "message": err}, 409)
+                    return
+            if not t:
+                self._json({"ok": True, "open": False})
+                return
+            host = (self.headers.get("Host") or "").rsplit(":", 1)[0].strip("[]")
+            if not re.fullmatch(r"[A-Za-z0-9.-]{1,253}", host):
+                host = cfg.iso.host or "127.0.0.1"
+            info = t.info(service.tunnels.idle)
+            self._json({"ok": True, "open": True, "url": f"https://{host}:{t.port}/", "port": t.port,
+                        "expires": info["expires"], "idle_minutes": service.tunnels.idle / 60,
+                        "message": f"Туннель открыт на порту {t.port} (закроется после {service.tunnels.idle / 60:g} мин простоя)"})
+
         def _collect(self, body: dict) -> None:
             if body.get("all"):
                 ips = [h["ip"] for h in storage.hosts()
@@ -290,7 +322,7 @@ def make_handler(cfg: Config, storage: Storage, service: ScanService):
                 ok = storage.set_meta(str(body.get("ip", "")), name if isinstance(name, str) else None,
                                       note if isinstance(note, str) else None)
                 self._json({"ok": ok}, 200 if ok else 404)
-            elif path in ("/api/creds", "/api/collect", "/api/media", "/api/autoinstall"):
+            elif path in ("/api/creds", "/api/collect", "/api/media", "/api/autoinstall", "/api/tunnel"):
                 # без пароля панели принимать пароли BMC можно только на loopback
                 if not cfg.web.password and cfg.web.listen not in ("127.0.0.1", "localhost", "::1"):
                     self._json({"error": "Вход в BMC отключён: задайте пароль панели (web.password)"}, 403)
@@ -301,6 +333,8 @@ def make_handler(cfg: Config, storage: Storage, service: ScanService):
                     self._media(body)
                 elif path == "/api/autoinstall":
                     self._autoinstall(body)
+                elif path == "/api/tunnel":
+                    self._tunnel(body)
                 else:
                     self._collect(body)
             elif path == "/api/iso/delete":

@@ -108,6 +108,16 @@ firewall-cmd --permanent --add-rich-rule='rule family="ipv4" source address="<с
 firewall-cmd --reload
 ```
 
+### Порты туннелей до веб-интерфейса BMC
+
+Кнопка «Открыть веб-интерфейс BMC» в панели открывает порт из диапазона 9443–9499. Разрешите его
+с адреса, с которого вы работаете в панели:
+
+```bash
+firewall-cmd --permanent --add-rich-rule='rule family="ipv4" source address="<ваш IP или сеть>" port port="9443-9499" protocol="tcp" accept'
+firewall-cmd --reload
+```
+
 ## 7. Проверка
 
 ```bash

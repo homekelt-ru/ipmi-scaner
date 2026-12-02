@@ -10,6 +10,7 @@ import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 
 from . import autoinstall, bmc, scanner
+from .tunnel import TunnelManager
 from .config import Config
 from .storage import Storage
 
@@ -37,6 +38,8 @@ class ScanService:
         self._clock = threading.Lock()
         self._collecting: set[str] = set()
         self._installing: set[str] = set()
+        t = cfg.tunnel
+        self.tunnels = TunnelManager(t.port_min, t.port_max, t.listen, t.idle_minutes * 60)
 
     @property
     def collecting(self) -> list[str]:

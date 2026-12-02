@@ -46,11 +46,21 @@ class IsoConfig:
 
 
 @dataclass
+class TunnelConfig:
+    # временные туннели до веб-интерфейса BMC (кнопка «Веб-интерфейс BMC» в панели); port_min=0 — выключено
+    port_min: int = 9443
+    port_max: int = 9499
+    idle_minutes: float = 15.0
+    listen: str = "0.0.0.0"
+
+
+@dataclass
 class Config:
     scan: ScanConfig = field(default_factory=ScanConfig)
     web: WebConfig = field(default_factory=WebConfig)
     bmc: BmcConfig = field(default_factory=BmcConfig)
     iso: IsoConfig = field(default_factory=IsoConfig)
+    tunnel: TunnelConfig = field(default_factory=TunnelConfig)
     database: str = "./data/ipmi.db"
 
 
@@ -76,6 +86,10 @@ _ENV = {
     "IPMI_ISO_HOST": ("iso", "host", str),
     "IPMI_ISO_MAX_GB": ("iso", "max_gb", float),
     "IPMI_ALMA_REPO": ("iso", "alma_repo", str),
+    "IPMI_TUNNEL_PORT_MIN": ("tunnel", "port_min", int),
+    "IPMI_TUNNEL_PORT_MAX": ("tunnel", "port_max", int),
+    "IPMI_TUNNEL_IDLE_MINUTES": ("tunnel", "idle_minutes", float),
+    "IPMI_TUNNEL_LISTEN": ("tunnel", "listen", str),
     "IPMI_BMC_MAX_PARALLEL": ("bmc", "max_parallel", int),
 }
 
@@ -97,6 +111,9 @@ def load(path: str | None) -> Config:
         for k, v in raw.get("iso", {}).items():
             if hasattr(cfg.iso, k):
                 setattr(cfg.iso, k, v)
+        for k, v in raw.get("tunnel", {}).items():
+            if hasattr(cfg.tunnel, k):
+                setattr(cfg.tunnel, k, v)
         cfg.database = raw.get("storage", {}).get("database", cfg.database)
     for env, (section, key, conv) in _ENV.items():
         val = os.environ.get(env)

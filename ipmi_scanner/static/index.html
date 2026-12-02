@@ -237,6 +237,14 @@
       <button class="ghost" id="dlgForget">Забыть логин</button>
     </div>
     <div id="dlgMsg" class="muted" style="min-height:1.4em"></div>
+    <fieldset><legend>Веб-интерфейс и консоль BMC</legend>
+      <div class="muted" style="font-size:13px;margin-bottom:8px">Открывает веб-интерфейс BMC (iLO, iDRAC, …) через этот сервер — доступ к сети BMC с вашего компьютера не нужен. Дальше войдите в BMC и запустите HTML5-консоль.</div>
+      <div class="dlg-actions" style="margin-bottom:6px">
+        <button id="tunOpen">Открыть веб-интерфейс BMC</button>
+        <button class="ghost" id="tunClose" hidden>Закрыть туннель</button>
+      </div>
+      <div id="tunMsg" class="muted" style="font-size:13px"></div>
+    </fieldset>
     <div id="dlgInfo"></div>
   </div>
 
@@ -438,6 +446,20 @@ function aiRestore() {  // последние введённые сетевые 
   for (const [k, sel] of Object.entries(AI_KEYS)) if (k in saved || k !== "netmask") $(sel).value = saved[k] ?? (k === "netmask" ? "255.255.255.0" : "");
 }
 function aiSave() { try { localStorage.setItem("ai:" + dlgIp, JSON.stringify(Object.fromEntries(Object.entries(AI_KEYS).map(([k, sel]) => [k, $(sel).value.trim()])))); } catch { } }
+function showTunnel(r) {
+  const m = $("#tunMsg");
+  $("#tunClose").hidden = !(r && r.open);
+  if (!r || !r.ok) { m.innerHTML = r ? `<span class="bad">${esc(r.message || r.error || "Ошибка")}</span>` : ""; return; }
+  m.innerHTML = r.open ? `Туннель открыт: <a href="${esc(r.url)}" target="_blank" rel="noopener" class="mono">${esc(r.url)}</a><br>
+    <span class="muted">Браузер один раз покажет предупреждение о сертификате BMC — это нормально. Туннель закроется после ${esc(r.idle_minutes)} мин простоя; работает только с вашего IP.</span>` : "";
+}
+$("#tunOpen").onclick = async () => {
+  $("#tunMsg").textContent = "Открываю…";
+  const r = await api("/api/tunnel", { ip: dlgIp, action: "open" });
+  showTunnel(r);
+  if (r.ok && r.url) window.open(r.url, "_blank", "noopener");
+};
+$("#tunClose").onclick = async () => { const r = await api("/api/tunnel", { ip: dlgIp, action: "close" }); showTunnel(null); $("#tunMsg").textContent = r.message || ""; };
 function openDlg(ip) {
   const h = hosts.find(x => x.ip === ip); if (!h) return;
   dlgIp = ip;
@@ -448,6 +470,7 @@ function openDlg(ip) {
   $("#dlgMsg").textContent = "";
   $("#vmStatus").textContent = ""; $("#isoUrl").value = ""; $("#isoBoot").checked = false;
   $("#aiMsg").innerHTML = ""; $("#aiPass").value = ""; $("#aiConfirm").checked = false; aiRestore();
+  showTunnel(null); api("/api/tunnel", { ip, action: "status" }).then(r => { if (dlgIp === ip && r.open) showTunnel(r); });
   showTab("tabInfo"); loadIso(); renderDlg(); $("#dlg").showModal();
 }
 async function saveCreds() {
