@@ -143,6 +143,22 @@
   details.panel[open] > summary { margin-bottom: 10px; }
   .libhead { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 8px; }
   @media (max-width: 900px) { .kpis { grid-template-columns: repeat(2, 1fr); } .kpi.vend { grid-column: 1 / -1; } }
+  /* --- выравнивание таблицы --- */
+  .tbl table { table-layout: auto; }
+  .tbl td { vertical-align: middle; font-size: 13px; padding: 9px 12px; }
+  .tbl th:nth-child(1) { width: 170px; } .tbl th:nth-child(2) { width: 250px; } .tbl th:nth-child(4) { width: 190px; }
+  .tbl th:nth-child(5) { width: 210px; } .tbl th:nth-child(6) { width: 110px; } .tbl th:nth-child(7) { width: 36px; }
+  .pill { height: 22px; padding: 0 9px; font-size: 12px; line-height: 1; }
+  .tbl button.sm { height: 28px; padding: 0 12px; font-size: 13px; line-height: 1; }
+  .tags, .bmccell .line { display: flex; flex-wrap: nowrap; align-items: center; gap: 6px; }
+  .bmccell { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; }
+  .bmccell .err { font-size: 12px; color: var(--bad); max-width: 190px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .srv .note { border-bottom: 1px solid transparent; padding: 3px 4px; border-radius: 4px; }
+  .srv .note:hover { border-bottom-color: var(--line); }
+  .srv .note:focus { border-bottom-color: var(--accent); outline: none; background: var(--bg); }
+  .srv .note.nm { margin-bottom: 0; }
+  .hw div.m { margin-top: 1px; }
+  .hw .sub { line-height: 1.35; }
 </style>
 </head>
 <body>
@@ -339,9 +355,9 @@ function render() {
     return `<tr class="${h.online ? "" : "offline"}">
       <td class="ipcell"><span class="dot" title="${h.online ? "в сети" : "не ответил в последнем скане"}"></span><a class="mono" href="https://${esc(h.ip)}/" target="_blank" rel="noopener">${esc(h.ip)}</a><div class="mono sub">${esc(h.mac || "")}</div></td>
       <td class="srv"><input class="note nm" data-f="name" data-ip="${esc(h.ip)}" value="${esc(h.name)}" maxlength="100" placeholder="название"><input class="note" data-f="note" data-ip="${esc(h.ip)}" value="${esc(h.note)}" maxlength="500" placeholder="комментарий"></td>
-      <td class="wrapc hw">${vendor ? `<b>${esc(vendor)}</b>` : '<span class="muted">—</span>'}${model ? `<div>${esc(model)}</div>` : ""}${hwLines(h)}</td>
-      <td title="${esc(authTitle(i))}"><div class="tags"><span class="pill info">IPMI ${esc(ver)}</span>${rf ? `<span class="pill" title="Redfish ${esc(rf.version || "")}">Redfish ${esc(rf.version || "")}</span>` : ""}${i && i.auth_none ? '<span class="pill bad" title="BMC допускает вход без пароля">без пароля</span>' : ""}</div></td>
-      <td><div class="bmccell">${power ? `<span class="pill ${power === "On" ? "ok" : power === "Off" ? "off" : "warn"}">${esc(power)}</span>` : ""}<button class="ghost sm bmcbtn" data-ip="${esc(h.ip)}">${busy ? "…" : h.info ? "Управление" : has ? "Собрать" : "Войти"}</button>${h.info_error ? `<span class="pill bad" title="${esc(h.info_error)}">ошибка</span>` : ""}</div></td>
+      <td class="wrapc hw">${vendor || model ? `<div><b>${esc(vendor || "")}</b>${model ? " " + esc(model) : ""}</div>` : '<span class="muted">—</span>'}${hwLines(h)}</td>
+      <td title="${esc(authTitle(i))}"><div class="tags"><span class="pill info">IPMI ${esc(ver)}</span>${rf ? `<span class="pill" title="Redfish ${esc(rf.version || "")}">Redfish</span>` : ""}${i && i.auth_none ? '<span class="pill bad" title="BMC допускает вход без пароля">без пароля</span>' : ""}</div></td>
+      <td><div class="bmccell"><div class="line">${power ? `<span class="pill ${power === "On" ? "ok" : power === "Off" ? "off" : "warn"}">${esc(power)}</span>` : ""}<button class="ghost sm bmcbtn" data-ip="${esc(h.ip)}">${busy ? "…" : h.info ? "Управление" : has ? "Собрать" : "Войти"}</button></div>${h.info_error ? `<div class="err" title="${esc(h.info_error)}">⚠ ${esc(h.info_error)}</div>` : ""}</div></td>
       <td title="Впервые: ${esc(fmt(h.first_seen))}&#10;Последний ответ: ${esc(fmt(h.last_seen))}">${esc(ago(h.last_seen))}</td>
       <td><button class="del" data-ip="${esc(h.ip)}" title="Удалить из списка">✕</button></td>
     </tr>`;
