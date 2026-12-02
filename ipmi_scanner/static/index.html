@@ -89,16 +89,70 @@
   .result ol { margin: 6px 0 0; padding-left: 18px; }
   .spin { display: inline-block; width: 12px; height: 12px; border: 2px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: sp .8s linear infinite; vertical-align: -2px; margin-right: 6px; }
   @keyframes sp { to { transform: rotate(360deg); } }
+  /* --- общий вид --- */
+  body { background: var(--bg); }
+  .wrap { max-width: 1320px; padding: 24px 20px 48px; }
+  .top { display: flex; align-items: center; gap: 14px; margin-bottom: 18px; }
+  .brand { display: flex; align-items: center; gap: 10px; }
+  .logo { width: 34px; height: 34px; border-radius: 9px; background: var(--accent); color: #fff; display: grid; place-items: center; font-weight: 700; font-size: 15px; letter-spacing: -.5px; }
+  .top h1 { font-size: 20px; letter-spacing: -.01em; }
+  .pill { display: inline-flex; align-items: center; gap: 6px; padding: 2px 10px; border-radius: 999px; background: var(--chip); color: var(--muted); font-size: 12px; white-space: nowrap; }
+  .pill.ok { background: color-mix(in srgb, var(--ok) 15%, transparent); color: var(--ok); }
+  .pill.off { background: var(--chip); color: var(--muted); }
+  .pill.bad { background: color-mix(in srgb, var(--bad) 14%, transparent); color: var(--bad); }
+  .pill.warn { background: color-mix(in srgb, var(--warn) 16%, transparent); color: var(--warn); }
+  .pill.info { background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent); }
+  .pill.busy::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); animation: pulse 1s ease-in-out infinite; }
+  @keyframes pulse { 50% { opacity: .25; } }
+  .panel { border-radius: 12px; box-shadow: 0 1px 2px rgba(16,24,40,.04); }
+  .toolbar { padding: 12px 14px; }
+  .toolbar #msg { margin-top: 6px; min-height: 1.2em; font-size: 13px; }
+  .kpis { display: grid; grid-template-columns: repeat(4, minmax(120px, 1fr)) minmax(240px, 2.4fr); gap: 12px; margin-bottom: 16px; }
+  .kpi { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 12px 16px; box-shadow: 0 1px 2px rgba(16,24,40,.04); }
+  .kpi b { display: block; font-size: 26px; line-height: 1.15; letter-spacing: -.02em; }
+  .kpi span.l { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
+  .kpi.vend { padding-bottom: 8px; }
+  .kpi.vend .chips { margin-top: 6px; display: flex; flex-wrap: wrap; gap: 4px; }
+  button.vchip { padding: 1px 9px; border-radius: 999px; border: 1px solid transparent; background: var(--chip); color: var(--text); font-size: 12px; }
+  button.vchip:hover { border-color: var(--accent); }
+  button.vchip.on { background: var(--accent); color: #fff; }
+  .tbl { padding: 0; overflow: hidden; }
+  .tbl-head { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; padding: 12px 14px; border-bottom: 1px solid var(--line); }
+  .tbl-head input[type=text] { flex: 1 1 260px; max-width: 420px; }
+  .tbl-head label { display: flex; gap: 6px; align-items: center; color: var(--muted); }
+  .tbl table { border-collapse: separate; border-spacing: 0; }
+  .tbl th { background: color-mix(in srgb, var(--chip) 60%, var(--panel)); padding: 9px 12px; position: sticky; top: 0; z-index: 1; }
+  .tbl td { padding: 10px 12px; border-bottom: 1px solid var(--line); }
+  .tbl tbody tr:last-child td { border-bottom: none; }
+  .tbl tbody tr:hover td { background: color-mix(in srgb, var(--accent) 5%, transparent); }
+  .tbl tr.offline td { opacity: .5; }
+  .hw b { font-weight: 600; }
+  .srv { min-width: 230px; }
+  .srv .note { display: block; width: 100%; }
+  .srv .note.nm { font-size: 14px; margin-bottom: 2px; }
+  #msg:empty { display: none; }
+  .srv .note:not(.nm) { font-size: 12px; color: var(--muted); }
+  .ipcell { min-width: 150px; }
+  .ipcell a { font-weight: 600; }
+  .tags { display: flex; flex-wrap: wrap; gap: 4px; }
+  .bmccell { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .tbl .del { opacity: .35; } .tbl tr:hover .del { opacity: 1; }
+  details.panel > summary { cursor: pointer; font-weight: 600; list-style: none; }
+  details.panel > summary::before { content: "▸ "; color: var(--muted); }
+  details.panel[open] > summary::before { content: "▾ "; }
+  details.panel[open] > summary { margin-bottom: 10px; }
+  .libhead { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 8px; }
+  @media (max-width: 900px) { .kpis { grid-template-columns: repeat(2, 1fr); } .kpi.vend { grid-column: 1 / -1; } }
 </style>
 </head>
 <body>
 <div class="wrap">
-  <header>
-    <h1>IPMI Scanner</h1>
-    <span class="muted" id="status">…</span>
+  <header class="top">
+    <div class="brand"><span class="logo">IP</span><h1>IPMI Scanner</h1></div>
+    <span class="pill" id="status">…</span>
   </header>
 
-  <div class="panel">
+  <section class="panel toolbar">
     <div class="row">
       <input type="text" id="targets" placeholder="Сети для скана: 10.0.0.0/24 192.168.1.10-50 (пусто — сети из конфига)">
       <button id="scanBtn">Сканировать</button>
@@ -106,22 +160,29 @@
       <button class="ghost" id="exportBtn" title="Скопировать список в CSV">CSV</button>
     </div>
     <div id="msg" class="muted"></div>
-  </div>
+  </section>
 
-  <div class="panel stats" id="stats"></div>
+  <section class="kpis" id="stats"></section>
 
-  <div class="panel table-wrap">
+  <section class="panel tbl">
+    <div class="tbl-head">
+      <input type="text" id="q" placeholder="Поиск: IP, MAC, название, модель…" autocomplete="off" spellcheck="false">
+      <label><input type="checkbox" id="onlyOnline"> только в сети</label>
+      <span class="muted" id="count"></span>
+    </div>
+    <div class="table-wrap">
     <table>
       <thead><tr>
-        <th data-k="ip">IP / MAC</th><th data-k="name">Название</th><th data-k="note">Комментарий</th>
-        <th data-k="vendor">Оборудование</th><th>IPMI</th><th>BMC</th><th data-k="last_seen">Опрос</th><th></th>
+        <th data-k="ip">IP / MAC</th><th data-k="name">Сервер</th><th data-k="vendor">Оборудование</th>
+        <th>Протоколы</th><th>BMC</th><th data-k="last_seen">Опрос</th><th></th>
       </tr></thead>
-      <tbody id="rows"><tr><td colspan="8" class="muted">Загрузка…</td></tr></tbody>
+      <tbody id="rows"><tr><td colspan="7" class="muted">Загрузка…</td></tr></tbody>
     </table>
-  </div>
+    </div>
+  </section>
 
-  <div class="panel" id="isoPanel" hidden>
-    <div class="row" style="justify-content:space-between;margin-bottom:8px">
+  <section class="panel" id="isoPanel" hidden>
+    <div class="libhead">
       <b>Библиотека образов (ISO)</b>
       <span><input type="file" id="isoUpload" accept=".iso,.img" hidden><button id="isoUploadBtn">Загрузить образ</button></span>
     </div>
@@ -131,14 +192,14 @@
       <thead><tr><th>Файл</th><th>Размер</th><th>Ссылка для BMC (Scripted Media URL)</th><th></th></tr></thead>
       <tbody id="isoRows"><tr><td colspan="4" class="muted">Образов нет — загрузите ISO.</td></tr></tbody>
     </table></div>
-    <div class="muted" style="margin-top:6px;font-size:12px">Ссылку можно вставить в iLO/iDRAC вручную либо подключить образ из окна сервера (колонка BMC) — там ссылка подставляется сама.</div>
-  </div>
+    <div class="muted" style="margin-top:6px;font-size:12px">Ссылку можно вставить в iLO/iDRAC вручную либо подключить образ из окна сервера — там ссылка подставляется сама.</div>
+  </section>
 
-  <div class="panel table-wrap">
-    <div class="muted" style="margin-bottom:6px">Последние сканы</div>
+  <details class="panel table-wrap">
+    <summary>История сканов</summary>
     <table><thead><tr><th>Начат</th><th>Длительность</th><th>Цели</th><th>Найдено</th><th>Новых</th><th>Ошибка</th></tr></thead>
     <tbody id="scans"></tbody></table>
-  </div>
+  </details>
 </div>
 
 <dialog id="dlg">
@@ -242,57 +303,76 @@ function hwLines(h) {
   return out.map(x => `<div class="sub" title="${esc(x)}">${esc(x)}</div>`).join("");
 }
 
-function authCell(i) {
-  if (!i) return '<span class="muted">—</span>';
-  if (i.completion_code) return `<span class="muted">код 0x${i.completion_code.toString(16)}</span>`;
+const ago = t => {
+  if (!t) return "—";
+  const d = Math.max(0, Date.now() / 1000 - t);
+  if (d < 90) return "только что";
+  if (d < 3600) return Math.round(d / 60) + " мин назад";
+  if (d < 86400) return Math.round(d / 3600) + " ч назад";
+  return Math.round(d / 86400) + " дн назад";
+};
+function authTitle(i) {
+  if (!i || i.completion_code) return "";
   const m = [];
   if (i.auth_none) m.push("NONE"); if (i.auth_md2) m.push("MD2"); if (i.auth_md5) m.push("MD5");
   if (i.auth_password) m.push("PASSWORD"); if (i.auth_oem) m.push("OEM");
-  return m.map(x => `<span class="chip">${x}</span>`).join("") || '<span class="muted">RMCP+</span>';
+  return "Методы аутентификации IPMI 1.5: " + (m.join(", ") || "RMCP+ (только 2.0)");
 }
+let vendorFilter = null;
+const searchText = h => [h.ip, h.mac, h.name, h.note, vendorOf(h), modelOf(h), h.info?.system?.serial, h.info?.system?.hostname].join(" ").toLowerCase();
 
 function render() {
-  const sorted = [...hosts].sort((a, b) => {
+  const q = $("#q").value.trim().toLowerCase(), only = $("#onlyOnline").checked;
+  const shown = hosts.filter(h => (!only || h.online) && (!vendorFilter || (vendorOf(h) || "неизвестно") === vendorFilter) && (!q || searchText(h).includes(q)));
+  const sorted = [...shown].sort((a, b) => {
     let x = a[sortKey], y = b[sortKey];
     if (sortKey === "ip") { x = ipNum(x); y = ipNum(y); }
     return (x ?? "") > (y ?? "") ? sortDir : (x ?? "") < (y ?? "") ? -sortDir : 0;
   });
+  $("#count").textContent = hosts.length ? `Показано ${shown.length} из ${hosts.length}` : "";
   $("#rows").innerHTML = sorted.length ? sorted.map(h => {
     const i = h.data.ipmi, rf = h.data.redfish;
     const ver = i && !i.completion_code ? [i.ipmi_v15 && "1.5", i.ipmi_v2 && "2.0"].filter(Boolean).join(" / ") : (i ? "?" : "ASF");
+    const vendor = vendorOf(h), model = modelOf(h);
+    const power = h.info?.system?.power_state;
+    const busy = collecting.includes(h.ip), has = h.has_creds || defaultCreds;
     return `<tr class="${h.online ? "" : "offline"}">
-      <td><span class="dot" title="${h.online ? "в сети" : "не ответил в последнем скане"}"></span><a class="mono" href="https://${esc(h.ip)}/" target="_blank" rel="noopener">${esc(h.ip)}</a><div class="mono sub">${esc(h.mac || "")}</div></td>
-      <td><input class="note nm" data-f="name" data-ip="${esc(h.ip)}" value="${esc(h.name)}" maxlength="100" placeholder="название"></td>
-      <td><input class="note" data-f="note" data-ip="${esc(h.ip)}" value="${esc(h.note)}" maxlength="500" placeholder="комментарий"></td>
-      <td class="wrapc">${esc(vendorOf(h) || "—")}${modelOf(h) ? `<div class="sub">${esc(modelOf(h))}</div>` : ""}${hwLines(h)}</td>
-      <td>${esc(ver)}${rf ? ` <span class="chip" title="Redfish ${esc(rf.version || "")}">Redfish ${esc(rf.version || "")}</span>` : ""}<div class="sub">${authCell(i)}</div></td>
-      <td><button class="ghost sm bmcbtn" data-ip="${esc(h.ip)}">${collecting.includes(h.ip) ? "…" : h.info ? esc(h.info.system?.power_state || "данные") : (h.has_creds || defaultCreds) ? "собрать" : "войти"}</button>${h.info_error ? '<div class="bad sub" title="' + esc(h.info_error) + '">ошибка</div>' : ""}</td>
-      <td title="Впервые: ${esc(fmt(h.first_seen))}&#10;Последний ответ: ${esc(fmt(h.last_seen))}">${esc(fmtShort(h.last_seen))}</td>
+      <td class="ipcell"><span class="dot" title="${h.online ? "в сети" : "не ответил в последнем скане"}"></span><a class="mono" href="https://${esc(h.ip)}/" target="_blank" rel="noopener">${esc(h.ip)}</a><div class="mono sub">${esc(h.mac || "")}</div></td>
+      <td class="srv"><input class="note nm" data-f="name" data-ip="${esc(h.ip)}" value="${esc(h.name)}" maxlength="100" placeholder="название"><input class="note" data-f="note" data-ip="${esc(h.ip)}" value="${esc(h.note)}" maxlength="500" placeholder="комментарий"></td>
+      <td class="wrapc hw">${vendor ? `<b>${esc(vendor)}</b>` : '<span class="muted">—</span>'}${model ? `<div>${esc(model)}</div>` : ""}${hwLines(h)}</td>
+      <td title="${esc(authTitle(i))}"><div class="tags"><span class="pill info">IPMI ${esc(ver)}</span>${rf ? `<span class="pill" title="Redfish ${esc(rf.version || "")}">Redfish ${esc(rf.version || "")}</span>` : ""}${i && i.auth_none ? '<span class="pill bad" title="BMC допускает вход без пароля">без пароля</span>' : ""}</div></td>
+      <td><div class="bmccell">${power ? `<span class="pill ${power === "On" ? "ok" : power === "Off" ? "off" : "warn"}">${esc(power)}</span>` : ""}<button class="ghost sm bmcbtn" data-ip="${esc(h.ip)}">${busy ? "…" : h.info ? "Управление" : has ? "Собрать" : "Войти"}</button>${h.info_error ? `<span class="pill bad" title="${esc(h.info_error)}">ошибка</span>` : ""}</div></td>
+      <td title="Впервые: ${esc(fmt(h.first_seen))}&#10;Последний ответ: ${esc(fmt(h.last_seen))}">${esc(ago(h.last_seen))}</td>
       <td><button class="del" data-ip="${esc(h.ip)}" title="Удалить из списка">✕</button></td>
     </tr>`;
-  }).join("") : '<tr><td colspan="8" class="muted">Пока ничего не найдено. Запустите скан.</td></tr>';
+  }).join("") : `<tr><td colspan="7" class="muted">${hosts.length ? "Ничего не найдено по фильтру." : "Пока ничего не найдено. Запустите скан."}</td></tr>`;
 
   const online = hosts.filter(h => h.online).length;
   const vendors = {};
   hosts.forEach(h => { const v = vendorOf(h) || "неизвестно"; vendors[v] = (vendors[v] || 0) + 1; });
-  $("#stats").innerHTML =
-    `<div class="stat"><b>${hosts.length}</b><span class="muted">всего BMC</span></div>
-     <div class="stat"><b>${online}</b><span class="muted">в сети</span></div>
-     <div class="stat"><span class="muted">По производителям:</span><div>${Object.entries(vendors).sort((a, b) => b[1] - a[1]).map(([k, v]) => `<span class="chip">${esc(k)}: ${v}</span>`).join("")}</div></div>`;
+  const kpi = (n, l) => `<div class="kpi"><b>${n}</b><span class="l">${l}</span></div>`;
+  $("#stats").innerHTML = kpi(hosts.length, "всего BMC") + kpi(online, "в сети") +
+    kpi(hosts.filter(h => h.info).length, "с данными") + kpi(hosts.filter(h => h.data.redfish).length, "с Redfish") +
+    `<div class="kpi vend"><span class="l">Производители</span><div class="chips">${Object.entries(vendors).sort((a, b) => b[1] - a[1]).map(([k, v]) =>
+      `<button class="vchip ${vendorFilter === k ? "on" : ""}" data-v="${esc(k)}" title="Показать только ${esc(k)}">${esc(k)} · ${v}</button>`).join("")}</div></div>`;
 }
+$("#stats").addEventListener("click", e => { const b = e.target.closest(".vchip"); if (b) { vendorFilter = vendorFilter === b.dataset.v ? null : b.dataset.v; render(); } });
+$("#q").addEventListener("input", render);
+$("#onlyOnline").addEventListener("change", render);
 
 async function refresh() {
   const [st, h, sc] = await Promise.all([api("/api/status"), api("/api/hosts"), api("/api/scans")]);
   hosts = Array.isArray(h) ? h : [];
   collecting = st.collecting || []; defaultCreds = !!st.default_creds;
   const ed = document.activeElement;
-  if (!(ed && ed.classList && ed.classList.contains("note"))) render();  // не затирать поле, которое сейчас редактируют
+  if (!(ed && ed.classList && (ed.classList.contains("note") || ed.id === "q"))) render();  // не затирать поле, которое сейчас редактируют
   renderDlg();
   const r = st.running;
   $("#scanBtn").disabled = !!r;
   $("#status").textContent = r
     ? `Идёт скан ${r.count} адресов (${Math.round(st.now - r.started)} с)…`
-    : (st.next_run ? `Следующий плановый скан: ${fmt(st.next_run)}` : "Плановое сканирование выключено");
+    : (st.next_run ? `Следующий плановый скан: ${fmt(st.next_run)}` : "Скан только вручную");
+  $("#status").className = "pill" + (r ? " busy" : "");
   if (st.networks && st.networks.length) $("#targets").placeholder = "Пусто — сети из конфига: " + st.networks.join(" ");
   if (wasRunning && !r) $("#msg").textContent = "Скан завершён.";
   wasRunning = !!r;
