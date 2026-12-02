@@ -349,7 +349,7 @@ def _media(host: str, username: str, password: str, op: str, url: str | None,
         if target:
             send("POST", target, {"Image": url})
         else:  # старые реализации (например iLO 4): образ задаётся через PATCH
-            send("PATCH", cd["_path"], {"Image": url, "Inserted": True})
+            send("PATCH", cd["_path"], {"Image": url})
         message = "Образ подключён"
         if boot_once:
             try:
