@@ -44,6 +44,8 @@ class ValidateTest(unittest.TestCase):
         self.assertIn('url --url="https://repo.example/10/BaseOS/x86_64/os/"', ks)
         self.assertIn('DISK="nvme0n1"', ks)
         self.assertIn("rootpw --iscrypted $6$", ks)
+        self.assertIn("/AppStream/x86_64_v2/os/", ai.render_ks(ai.validate(GOOD), "https://r", ai.arch_of("AlmaLinux-10-latest-x86_64_v2-boot.iso")))
+        self.assertEqual(ai.arch_of("AlmaLinux-10-latest-x86_64-boot.iso"), "x86_64")
         self.assertNotIn("S3cret-pass", ks)
         self.assertNotRegex(ks, r"\{[a-z_]+\}")  # нет неподставленных полей
 

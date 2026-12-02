@@ -121,8 +121,8 @@ selinux --enforcing
 firewall --enabled --ssh
 network --bootproto=static --device={iface} --ip={address} --netmask={netmask} --gateway={gateway} --nameserver={dns} --hostname={hostname} --onboot=yes --activate
 rootpw --iscrypted {pwhash}
-url --url="{repo}/BaseOS/x86_64/os/"
-repo --name=AppStream --baseurl="{repo}/AppStream/x86_64/os/"
+url --url="{repo}/BaseOS/{arch}/os/"
+repo --name=AppStream --baseurl="{repo}/AppStream/{arch}/os/"
 
 %include /tmp/ks-part.cfg
 
@@ -168,11 +168,16 @@ systemctl enable sshd
 """
 
 
-def render_ks(c: dict, repo: str) -> str:
+def arch_of(image_name: str) -> str:
+    """boot.iso для старых CPU (x86-64-v2) ставит пакеты из другого каталога репозитория."""
+    return "x86_64_v2" if "x86_64_v2" in image_name.lower() else "x86_64"
+
+
+def render_ks(c: dict, repo: str, arch: str = "x86_64") -> str:
     return KS_TEMPLATE.format(
         timezone=c["timezone"], iface=c["iface"], address=c["address"], netmask=c["netmask"],
         gateway=c["gateway"], dns=",".join(c["dns"]), hostname=c["hostname"],
-        pwhash=hash_password(c["password"]), repo=repo.rstrip("/"), disk=c["disk"])
+        pwhash=hash_password(c["password"]), repo=repo.rstrip("/"), arch=arch, disk=c["disk"])
 
 
 # --- ISO ---------------------------------------------------------------------------------
@@ -311,7 +316,7 @@ def make_image(root: str, src_name: str, ip: str, c: dict, repo: str) -> str:
         raise BuildError("Недостаточно места на диске для сборки образа")
     cleanup(root, ip=ip)
     cleanup(root, older_than=KEEP_SECONDS)
-    ks_text = render_ks(c, repo)
+    ks_text = render_ks(c, repo, arch_of(src_name))
     name = image_name(ip)
     work = tempfile.mkdtemp(prefix=".build-", dir=root)
     tmp = os.path.join(work, "out.iso")
