@@ -154,5 +154,16 @@ class WebTest(unittest.TestCase):
                 srv.shutdown()
 
 
+
+class ErrDetailTest(unittest.TestCase):
+    def test_messageid_only(self):
+        import io, json, urllib.error
+        from ipmi_scanner import bmc
+        body = json.dumps({"error": {"message": "See @Message.ExtendedInfo", "@Message.ExtendedInfo": [
+            {"MessageId": "iLO.2.15.PropertyValueFormatError", "MessageArgs": ["http://x/a.iso", "Image"]}]}}).encode()
+        e = urllib.error.HTTPError("u", 400, "Bad", {}, io.BytesIO(body))
+        self.assertIn("PropertyValueFormatError http://x/a.iso, Image", bmc._err_detail(e))
+
+
 if __name__ == "__main__":
     unittest.main()

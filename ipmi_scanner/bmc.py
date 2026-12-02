@@ -36,12 +36,25 @@ class Unavailable(Exception):
 # ---------------------------------------------------------------- Redfish
 
 def _err_detail(e: urllib.error.HTTPError) -> str:
-    """Текст ошибки из тела ответа Redfish (если есть)."""
+    """Текст ошибки из тела ответа Redfish (если есть): Message, а если его нет (iLO) — MessageId и аргументы."""
     try:
         err = (json.loads(e.read(64 * 1024)) or {}).get("error") or {}
-        ext = err.get("@Message.ExtendedInfo") or []
-        if ext and isinstance(ext[0], dict) and ext[0].get("Message"):
-            return str(ext[0]["Message"])[:300]
+        parts = []
+        for x in (err.get("@Message.ExtendedInfo") or [])[:3]:
+            if not isinstance(x, dict):
+                continue
+            txt = str(x.get("Message") or "")
+            if not txt:
+                txt = str(x.get("MessageId") or "")
+                args = x.get("MessageArgs")
+                if args:
+                    txt += " " + ", ".join(str(a) for a in args)[:150]
+            if x.get("Resolution"):
+                txt += f" ({str(x['Resolution'])[:120]})"
+            if txt:
+                parts.append(txt)
+        if parts:
+            return "; ".join(parts)[:400]
         return str(err.get("message") or "")[:300]
     except Exception:
         return ""
@@ -323,6 +336,15 @@ def _media(host: str, username: str, password: str, op: str, url: str | None,
         raise Unavailable("у BMC нет виртуального CD/DVD")
     message = ""
     if op == "insert":
+        if cd.get("Inserted") or cd.get("Image"):  # уже подключён другой образ — iLO отвечает 400, пока не отключить
+            eject_t = ((cd.get("Actions") or {}).get("#VirtualMedia.EjectMedia") or {}).get("target")
+            try:
+                if eject_t:
+                    send("POST", eject_t, {})
+                else:
+                    send("PATCH", cd["_path"], {"Image": None})
+            except Unavailable:
+                pass  # если отключить не вышло, ошибка подключения ниже покажет причину
         target = ((cd.get("Actions") or {}).get("#VirtualMedia.InsertMedia") or {}).get("target")
         if target:
             send("POST", target, {"Image": url})
