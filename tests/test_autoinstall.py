@@ -11,7 +11,7 @@ from ipmi_scanner import autoinstall as ai  # noqa: E402
 GOOD = dict(address="192.168.1.10", netmask="24", gateway="192.168.1.1", dns="8.8.8.8 1.1.1.1",
             hostname="alma10.local", password="S3cret-pass")
 LABEL = "AlmaLinux-10-0-x86_64-boot"
-GRUB = f'''set default="0"
+GRUB = f'''set default="1"
 set timeout=60
 menuentry 'Install AlmaLinux 10' --class fedora {{
 \tlinuxefi /images/pxeboot/vmlinuz inst.stage2=hd:LABEL={LABEL} quiet
@@ -54,6 +54,11 @@ class PatchTest(unittest.TestCase):
         self.assertEqual(n, 1)
         self.assertIn(f"inst.stage2=hd:LABEL={LABEL} quiet inst.ks=hd:LABEL={LABEL}:/ks.cfg inst.text", out)
         self.assertIn("set timeout=1", out)
+        self.assertIn('set default="0"', ai.patch_bootcfg(GRUB.replace('default="0"', 'default="1"'), LABEL)[0])
+        iso = ISOLINUX.replace("label linux\n", "label check\n  menu default\nlabel linux\n")
+        out, n = ai.patch_bootcfg(iso, LABEL)
+        self.assertEqual(out.count("menu default"), 1)
+        self.assertRegex(out, r"label linux\n  menu default")
         out, n = ai.patch_bootcfg(ISOLINUX, LABEL)
         self.assertEqual(n, 1)
         self.assertIn("timeout 10\n", out)

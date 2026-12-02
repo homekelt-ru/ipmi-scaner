@@ -130,13 +130,19 @@ repo --name=AppStream --baseurl="{repo}/AppStream/x86_64/os/"
 @^minimal-environment
 %end
 
-%pre --interpreter=/bin/bash --erroronfail
+%pre --interpreter=/bin/bash
 DISK="{disk}"
 if [ -z "$DISK" ]; then
   # первый внутренний диск: не съёмный, не USB, не zram/ram
   DISK=$(lsblk -dn -o NAME,TYPE,RM,TRAN | awk '$2=="disk" && $3==0 && $4!="usb" && $1!~/^(zram|ram|loop)/ {{print $1; exit}}')
 fi
-[ -b "/dev/$DISK" ] || {{ echo "Disk /dev/$DISK not found" >&2; exit 1; }}
+if [ ! -b "/dev/$DISK" ]; then
+  # не перезагружаться молча: показать причину на консоли и ждать
+  for t in /dev/console /dev/tty1; do
+    {{ echo; echo "*** AUTOINSTALL ERROR: disk /dev/$DISK not found. Available disks:"; lsblk -dn -o NAME,SIZE,TYPE,RM,TRAN; echo "Reboot manually (Ctrl+Alt+Del)."; }} > $t 2>&1
+  done
+  sleep 86400
+fi
 if [ -d /sys/firmware/efi ]; then MODE=UEFI; else MODE=BIOS; fi
 {{
 echo "ignoredisk --only-use=$DISK"
@@ -179,6 +185,10 @@ def patch_bootcfg(text: str, label: str) -> tuple[str, int]:
     """Дописывает inst.ks в строки ядра, делает меню автозапускаемым. Возвращает (текст, число правок)."""
     args = KS_ARGS.format(label=label)
     text, n = _LINE_RE.subn(lambda m: f"{m.group(1)} {args}", text)
+    text = re.sub(r"^(\s*set\s+default\s*=\s*).*$", r'\g<1>"0"', text, flags=re.M)  # grub: первый пункт (Install), не Test media
+    if re.search(r"^\s*label\s+linux\s*$", text, re.M | re.I):  # isolinux: "menu default" переносим на label linux
+        text = re.sub(r"^[ \t]*menu\s+default[ \t]*\r?\n", "", text, flags=re.M | re.I)
+        text = re.sub(r"^([ \t]*label\s+linux[ \t]*)$", r"\1\n  menu default", text, count=1, flags=re.M | re.I)
     text = re.sub(r"^(\s*set\s+timeout\s*=\s*)\S+", r"\g<1>1", text, flags=re.M)   # grub (секунды)
     text = re.sub(r"^(\s*timeout\s+)\d+", r"\g<1>10", text, flags=re.M | re.I)     # isolinux (1/10 с)
     return text, n
