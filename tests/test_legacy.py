@@ -438,6 +438,34 @@ class SupermicroRedfishTest(unittest.TestCase):
         self.assertFalse(self.writes)
         self.assertFalse(r["media"][0]["verified"])
 
+    def test_unlicensed_cfg_does_not_block_status(self):
+        del self.tree[self.cfg]
+        empty = bmc.media("test", "user", "pw", "status")
+        self.assertFalse(empty["media"][0]["inserted"])
+        self.tree[self.vm]["Members"] = [{"@odata.id": self.vm + "/CD1"}]
+        self.tree[self.vm + "/CD1"] = {"Id": "CD1", "Inserted": True, "Image": "10.0.14.16/iso/os.iso"}
+        mounted = bmc.media("test", "user", "pw", "status")
+        self.assertTrue(mounted["media"][0]["inserted"])
+        self.assertEqual(mounted["media"][0]["image"], "10.0.14.16/iso/os.iso")
+        supermicro._request.assert_not_called()
+        self.assertNotIn(self.cfg, [r.args[2] for r in bmc._rf_call.call_args_list])
+
+    def test_license_and_missing_save_give_manual_share(self):
+        def no_license(host, method, path, *args):
+            if path == self.cfg:
+                raise bmc.Unavailable("HTTP 403: have no license to access the resource")
+            return self.call(host, method, path, *args)
+
+        bmc._rf_call.side_effect = no_license
+        supermicro._request.side_effect = [(404, [], ""), (200, ["SID=example; path=/"], "mainmenu"),
+                                            (404, [], ""), (200, [], "")]
+        r = bmc.media("test", "user", "pw", "insert", smb=self.smb, boot_once=True)
+        self.assertIn("лицензи", r["error"])
+        self.assertIn("Save /cgi/virtual_media_share_img.cgi: HTTP 404", r["error"])
+        self.assertEqual(r["manual_smb"], {"host": "10.0.14.16", "path": r"\iso\os.iso"})
+        self.assertFalse(self.writes)
+        self.assertNotIn("test", bmc._LEGACY_MEDIA)
+
     def test_stale_image_is_not_a_mounted_cd(self):
         self.tree[self.vm]["Members"] = [{"@odata.id": self.vm + "/CD1"}]
         self.tree[self.vm + "/CD1"] = {"Id": "CD1", "Inserted": False, "Image": "10.0.14.16/iso/os.iso"}

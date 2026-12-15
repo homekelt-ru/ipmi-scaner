@@ -569,11 +569,25 @@ function showMedia(r) {
         : m.inserted ? "подключён " + (m.image || "") : "не подключён";
       return `<div class="muted">${esc(m.name || "CD/DVD")}: ${esc(state)}</div>`;
     }).join("");
+  if (!r.ok && r.manual_smb) {
+    $("#vmStatus").insertAdjacentHTML("beforeend", `<fieldset><legend>Подключение вручную по SMB</legend>
+      <div class="grid">
+        <label class="f"><span>Share Host</span><input readonly value="${esc(r.manual_smb.host)}"></label>
+        <label class="f wide"><span>Path to Image</span><input readonly value="${esc(r.manual_smb.path)}"></label>
+      </div>
+      <div>В BMC откройте Virtual Media → CD-ROM Image. Оставьте User и Password пустыми.
+        Нажмите Save → Mount → Refresh Status. Разовая загрузка не задана.</div>
+    </fieldset>`);
+    $("#vmStatus").querySelectorAll("input").forEach(field => field.onclick = () => field.select());
+  }
 }
 async function mediaCall(body) {
+  const ip = dlgIp;
   if (!(await saveCreds())) return;
+  if (dlgIp !== ip) return;
   $("#vmStatus").textContent = "Выполняю…";
-  showMedia(await api("/api/media", { ip: dlgIp, ...body }));
+  const result = await api("/api/media", { ip, ...body });
+  if (dlgIp === ip) showMedia(result);
 }
 $("#isoStatus").onclick = () => mediaCall({ action: "status" });
 $("#isoEject").onclick = () => mediaCall({ action: "eject" });

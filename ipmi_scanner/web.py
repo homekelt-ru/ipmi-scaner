@@ -188,7 +188,7 @@ def make_handler(cfg: Config, storage: Storage, service: ScanService):
                 autoinstall.cleanup(cfg.iso.dir, ip=ip)  # собранный образ с хешем пароля больше не нужен
             ok = "error" not in res
             self._json({"ok": ok, "message": res.get("error") or res.get("message", ""),
-                        "media": res.get("media", []), "url": url}, 200 if ok else 502)
+                        "media": res.get("media", []), "url": url, "manual_smb": res.get("manual_smb")}, 200 if ok else 502)
 
         def _autoinstall(self, body: dict) -> None:
             ip = str(body.get("ip", ""))

@@ -446,6 +446,9 @@ def _media(host: str, username: str, password: str, op: str, url: str | None,
         raise Unavailable("этот BMC не поддерживает виртуальные носители через Redfish")
 
     def load(collection) -> list[dict]:
+        if vm_path.rstrip("/").endswith("/VM1") and not isinstance(collection.get("Members"), list) \
+                and collection.get("Members@odata.count") != 0:
+            raise Unavailable("Supermicro VM1: BMC не вернул список носителей")
         items = []
         for m in collection.get("Members") or []:
             path = m.get("@odata.id") if isinstance(m, dict) else (m if isinstance(m, str) else None)
@@ -468,12 +471,17 @@ def _media(host: str, username: str, password: str, op: str, url: str | None,
         cfg_path = "/redfish/v1/Managers/1/VM1/CfgCD"
     message = ""
     if cfg_path:
-        try:
-            cfg = get(cfg_path)
-        except Unavailable as e:
-            raise Unavailable(f"Supermicro GET {cfg_path}: {e}") from None
-        if "error" in cfg or not ({"Host", "Path"} <= cfg.keys() or "#IsoConfig.Mount" in (cfg.get("Actions") or {})):
-            raise Unavailable(f"Supermicro {cfg_path}: нет параметров ISO")
+        # На X11 список VM1 доступен и без лицензии на настройку CfgCD.
+        cfg = {}
+        if op != "status" or not (smc or vm_path.rstrip("/").endswith("/VM1")):
+            try:
+                cfg = get(cfg_path)
+            except Unavailable as e:
+                if str(e).startswith("HTTP 403") and "license" in str(e).lower():
+                    raise Unavailable("Supermicro Redfish: для настройки ISO через CfgCD нужна лицензия (HTTP 403)") from None
+                raise Unavailable(f"Supermicro GET {cfg_path}: {e}") from None
+            if "error" in cfg or not ({"Host", "Path"} <= cfg.keys() or "#IsoConfig.Mount" in (cfg.get("Actions") or {})):
+                raise Unavailable(f"Supermicro {cfg_path}: нет параметров ISO")
         if cfg_path.endswith("/VM1/CfgCD") and vm_path.rstrip("/") != cfg_path.rsplit("/", 1)[0]:
             vm_path = cfg_path.rsplit("/", 1)[0]
             items = load(get(vm_path))
@@ -565,7 +573,8 @@ def media(host: str, username: str, password: str, op: str, url: str | None = No
             return {"error": "Неверный логин или пароль (веб-интерфейс BMC)"}
         except supermicro.LegacyError as e:
             log.warning("Виртуальный CD %s: ошибка веб-API Supermicro: %s", host, e)
-            return {"error": f"{rf_err}; Supermicro SMB: {e}"}
+            return {"error": f"{rf_err}; Supermicro SMB: {e}",
+                    "manual_smb": {"host": smb["host"], "path": f"\\{smb['share']}\\{smb['name']}"}}
         except Exception as e:
             return {"error": f"Supermicro SMB: {type(e).__name__}: {e}"}
         image = smb.get("unc") or f"\\\\{smb['host']}\\{smb['share']}\\{smb['name']}"
