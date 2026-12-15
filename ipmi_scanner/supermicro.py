@@ -93,7 +93,9 @@ def _rpc_post(host: str, path: str, token: str, data: dict[str, str], timeout: f
               scheme: str = SCHEME) -> tuple[int, str]:
     code, _, body = _request(host, path, data, cookie=f"SessionCookie={token}", timeout=timeout, scheme=scheme)
     if code == 404:
-        raise Unsupported()
+        raise LegacyError(f"Вход выполнен, {path}: HTTP 404")
+    if code == 200 and _hapi(body) is None:
+        raise LegacyError(f"{path}: нет подтверждения HAPI_STATUS")
     return code, body
 
 
@@ -117,12 +119,9 @@ def _rpc_mount(host: str, token: str, smb: dict, timeout: float, scheme: str = S
         {**base, "VMDrive": "2", "PathToImage": "/" + name},
     ]
     last = ""
-    for i, form in enumerate(variants):
-        try:
-            code, body = _rpc_post(host, "/rpc/setvmdrive.asp", token, form, timeout, scheme=scheme)
-        except Unsupported:
-            raise
-        if code == 200 and _hapi(body) in (0, None):
+    for form in variants:
+        code, body = _rpc_post(host, "/rpc/setvmdrive.asp", token, form, timeout, scheme=scheme)
+        if code == 200 and _hapi(body) == 0:
             return
         last = f"HTTP {code}" + (f", HAPI_STATUS={_hapi(body)}" if _hapi(body) is not None else "")
         # если прошивка приняла запрос, но ответила иначе — не перебираем дальше при явной ошибке входа
@@ -178,43 +177,36 @@ def _cgi_logout(host: str, sid: str, timeout: float, scheme: str = SCHEME) -> No
         pass
 
 
+def _cgi_apply(host: str, sid: str, form: dict, action: str, timeout: float, scheme: str) -> None:
+    for stage, path, data in [("Save", "/cgi/virtual_media_share_img.cgi", form),
+                              (action, "/cgi/uisopin.cgi", {})]:
+        context = f"Вход выполнен, {stage} {path}"
+        try:
+            code, _, body = _request(host, path, data, cookie=_cgi_cookie(sid),
+                                     referer=_cgi_referer(host, scheme), timeout=timeout, scheme=scheme)
+        except LegacyError as e:
+            raise LegacyError(f"{context}: {e}") from None
+        if code != 200:
+            raise LegacyError(f"{context}: HTTP {code}")
+        low = body.lower()
+        if ("login_alert" in low or "login.cgi" in low or re.search(r"""type\s*=\s*['"]?password""", low)
+                or re.search(r"""location(?:\.href)?\s*=\s*['"](?:(?:\.\./|/)?(?:index\.html?)?|[^'"]*login[^'"]*)['"]""", low)):
+            raise LegacyError(f"{context}: BMC вернул страницу входа (HTTP 200)")
+        if re.search(r'\bfail(?:ed|ure)?\b|\binvalid\b|can\s*not mount|\berror\b(?!["\s]*[:=]\s*(?:0|false|null)\b)'
+                     r'|"success"\s*:\s*false', low):
+            raise LegacyError(f"{context}: BMC сообщил об ошибке (HTTP 200)")
+
+
 def _cgi_mount(host: str, sid: str, smb: dict, timeout: float, scheme: str = SCHEME) -> None:
     path = f"\\{smb['share']}\\{smb['name']}"
     form = {"host": smb["host"], "path": path, "user": "", "pwd": "", "_": ""}
-    code, _, body = _request(host, "/cgi/virtual_media_share_img.cgi", form,
-                             cookie=_cgi_cookie(sid), referer=_cgi_referer(host, scheme), timeout=timeout,
-                             scheme=scheme)
-    if code == 404:
-        raise Unsupported()
-    if code != 200 or "login_alert" in body:
-        raise LegacyError(f"virtual_media_share_img.cgi: HTTP {code}")
-    low = body.lower()
-    if any(x in low for x in ("mount fail", "failed", "invalid", "cannot mount", "can not mount", "error occurred")):
-        txt = re.sub(r"<[^>]+>", " ", body)
-        txt = " ".join(txt.split())[:200]
-        raise LegacyError(f"virtual_media_share_img.cgi: {txt or 'ошибка'}")
-    code, _, body = _request(host, "/cgi/uisopin.cgi", {},
-                             cookie=_cgi_cookie(sid), referer=_cgi_referer(host, scheme), timeout=timeout,
-                             scheme=scheme)
-    if code != 200 or "login_alert" in body:
-        raise LegacyError(f"uisopin.cgi: HTTP {code}")
+    _cgi_apply(host, sid, form, "Mount", timeout, scheme)
 
 
 def _cgi_eject(host: str, sid: str, timeout: float, scheme: str = SCHEME) -> None:
     # В старом CGI-интерфейсе отдельного документа нет: очищаем параметры шары и применяем.
     form = {"host": "", "path": "", "user": "", "pwd": "", "_": ""}
-    code, _, body = _request(host, "/cgi/virtual_media_share_img.cgi", form,
-                             cookie=_cgi_cookie(sid), referer=_cgi_referer(host, scheme), timeout=timeout,
-                             scheme=scheme)
-    if code == 404:
-        raise Unsupported()
-    if code != 200 or "login_alert" in body:
-        raise LegacyError(f"virtual_media_share_img.cgi: HTTP {code}")
-    code, _, body = _request(host, "/cgi/uisopin.cgi", {},
-                             cookie=_cgi_cookie(sid), referer=_cgi_referer(host, scheme), timeout=timeout,
-                             scheme=scheme)
-    if code != 200:
-        raise LegacyError(f"uisopin.cgi: HTTP {code}")
+    _cgi_apply(host, sid, form, "UnMount", timeout, scheme)
 
 
 # ---------------------------------------------------------------- вход для обоих вариантов

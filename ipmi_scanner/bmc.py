@@ -352,18 +352,86 @@ def _vm_summary(d: dict) -> dict:
         types = ["CD"]
     return {
         "id": d.get("Id"), "name": d.get("Name"), "types": types,
-        "inserted": bool(d.get("Inserted")) or bool(d.get("Image")), "image": d.get("Image"),
+        "inserted": bool(d.get("Inserted", d.get("Image"))), "image": d.get("Image") or d.get("ImageName"),
     }
 
 
+def _smb_error(smb: dict | None) -> str:
+    if not smb or not all(smb.get(k) for k in ("host", "share", "name")):
+        return "образ для SMB должен быть выбран из локальной библиотеки"
+    if smb.get("ready") is False:
+        return ("Для старого Supermicro нужен SMB-сервер (порт 445), но он не запущен: "
+                + str(smb.get("error") or "нет доступа к порту"))
+    return ""
+
+
+def _smc_media(send, reload, cfg_path: str, cfg: dict, items: list[dict], op: str,
+               smb: dict | None) -> tuple[str, list[dict]]:
+    """Supermicro Redfish 1.0: CD появляется в VM1 только после IsoConfig.Mount."""
+    actions = cfg.get("Actions") or {}
+
+    def write(stage, method, path, body):
+        try:
+            result = send(method, path, body)
+        except Unavailable as e:
+            raise Unavailable(f"{stage} {path}: {e}") from None
+        if "error" in result:
+            error = result["error"]
+            detail = (error.get("message") or error.get("code")) if isinstance(error, dict) else None
+            raise Unavailable(f"{stage} {path}: {detail or 'ошибка BMC'}")
+
+    def change(action):
+        nonlocal items
+        name = "IsoConfig." + action
+        target = (actions.get("#" + name) or {}).get("target") or f"{cfg_path}/Actions/{name}"
+        write(action, "POST", target, {})
+        # У BMC обновление списка носителей может отставать от ответа на POST.
+        for attempt in range(5):
+            if attempt:
+                time.sleep(0.5)
+            try:
+                items = reload()
+            except Unavailable as e:
+                raise Unavailable(f"{action}: не удалось проверить состояние VM1: {e}") from None
+            cd = _find_cd(items)
+            inserted = bool(cd and _vm_summary(cd)["inserted"])
+            if action == "UnMount" and not inserted:
+                return
+            if action == "Mount" and inserted:
+                image = str(cd.get("Image") or cd.get("ImageName") or "").replace("\\", "/")
+                if not image or image.rsplit("/", 1)[-1] == smb["name"]:
+                    return
+        hint = f". Проверьте доступ BMC к {smb['host']}:445" if action == "Mount" else ""
+        raise Unavailable(f"{action}: BMC не подтвердил изменение состояния CD/DVD в VM1{hint}")
+
+    if op == "insert":
+        error = _smb_error(smb)
+        if error:
+            raise Unavailable(error)
+    cd = _find_cd(items)
+    if op in ("insert", "eject") and cd and _vm_summary(cd)["inserted"]:
+        change("UnMount")
+    message = ""
+    if op == "insert":
+        write("Save", "PATCH", cfg_path, {"Host": smb["host"], "Path": f"/{smb['share']}/{smb['name']}"})
+        change("Mount")
+        message = "Образ подключён по SMB (Supermicro Redfish)"
+    elif op == "eject":
+        message = "Образ отключён (Supermicro SMB)"
+    if _find_cd(items) is None:
+        items.append({"Id": "CD", "Name": "Virtual CD/DVD (SMB)", "MediaTypes": ["CD", "DVD"]})
+    return message, items
+
+
 def _media(host: str, username: str, password: str, op: str, url: str | None,
-           boot_once: bool, timeout: float) -> dict:
-    """Redfish VirtualMedia (стандартный путь)."""
+           boot_once: bool, timeout: float, smb: dict | None = None) -> dict:
+    """Redfish VirtualMedia и расширение Supermicro для SMB."""
     auth = "Basic " + base64.b64encode(f"{username}:{password}".encode()).decode()
     get = lambda p: _rf_call(host, "GET", p, auth, timeout)  # noqa: E731
     send = lambda m, p, b: _rf_call(host, m, p, auth, timeout, b)  # noqa: E731
 
     root = get("/redfish/v1/")
+    redfish_10 = str(root.get("RedfishVersion")).split(".")[:2] == ["1", "0"]
     mgr = _first_member(get, _link(root, "Managers") or "/redfish/v1/Managers")
     vm_path = _link(mgr, "VirtualMedia")
     if not vm_path:  # некоторые BMC выставляют ссылку на VirtualMedia у системы, а не у менеджера
@@ -372,12 +440,14 @@ def _media(host: str, username: str, password: str, op: str, url: str | None,
             vm_path = _link(sysd, "VirtualMedia")
         except Unavailable:
             vm_path = None
+    if not vm_path and redfish_10:
+        vm_path = "/redfish/v1/Managers/1/VM1"
     if not vm_path:
         raise Unavailable("этот BMC не поддерживает виртуальные носители через Redfish")
 
-    def load() -> list[dict]:
+    def load(collection) -> list[dict]:
         items = []
-        for m in get(vm_path).get("Members") or []:
+        for m in collection.get("Members") or []:
             path = m.get("@odata.id") if isinstance(m, dict) else (m if isinstance(m, str) else None)
             if path:
                 d = get(path)
@@ -385,15 +455,39 @@ def _media(host: str, username: str, password: str, op: str, url: str | None,
                 items.append(d)
         return items
 
-    items = load()
+    collection = get(vm_path)
+    items = load(collection)
     cd = _find_cd(items)
-    if op != "status" and cd is None:
+    smc = (collection.get("Oem") or {}).get("Supermicro") or {}
+    cfg_path = _link(smc, "VirtualMediaConfig")
+    if not cfg_path and vm_path.rstrip("/").endswith("/VM1") and \
+            (not cd or "#VirtualMedia.InsertMedia" not in (cd.get("Actions") or {})):
+        cfg_path = vm_path.rstrip("/") + "/CfgCD"
+    if not cfg_path and not cd and redfish_10:
+        # Некоторые старые прошивки не публикуют ссылку Oem (Supermicro FAQ 32432).
+        cfg_path = "/redfish/v1/Managers/1/VM1/CfgCD"
+    message = ""
+    if cfg_path:
+        try:
+            cfg = get(cfg_path)
+        except Unavailable as e:
+            raise Unavailable(f"Supermicro GET {cfg_path}: {e}") from None
+        if "error" in cfg or not ({"Host", "Path"} <= cfg.keys() or "#IsoConfig.Mount" in (cfg.get("Actions") or {})):
+            raise Unavailable(f"Supermicro {cfg_path}: нет параметров ISO")
+        if cfg_path.endswith("/VM1/CfgCD") and vm_path.rstrip("/") != cfg_path.rsplit("/", 1)[0]:
+            vm_path = cfg_path.rsplit("/", 1)[0]
+            items = load(get(vm_path))
+        # После первой записи не повторяем операцию через CGI: она могла уже выполниться.
+        try:
+            message, items = _smc_media(send, lambda: load(get(vm_path)), cfg_path, cfg, items, op, smb)
+        except Unavailable as e:
+            return {"error": f"Supermicro Redfish SMB: {e}"}
+    elif op != "status" and cd is None:
         found = ", ".join(
             f"{d.get('Name') or d.get('Id') or '?'} [{', '.join(_media_types(d)) or 'тип не указан'}]"
             for d in items) or "коллекция VirtualMedia пуста"
         raise Unavailable(f"у BMC нет виртуального CD/DVD (найдено: {found})")
-    message = ""
-    if op == "insert":
+    elif op == "insert":
         if cd.get("Inserted") or cd.get("Image"):  # уже подключён другой образ — iLO отвечает 400, пока не отключить
             eject_t = ((cd.get("Actions") or {}).get("#VirtualMedia.EjectMedia") or {}).get("target")
             try:
@@ -409,14 +503,6 @@ def _media(host: str, username: str, password: str, op: str, url: str | None,
         else:  # старые реализации (например iLO 4): образ задаётся через PATCH
             send("PATCH", cd["_path"], {"Image": url})
         message = "Образ подключён"
-        if boot_once:
-            try:
-                sysd = _first_member(get, _link(root, "Systems") or "/redfish/v1/Systems")
-                send("PATCH", sysd.get("@odata.id") or "/redfish/v1/Systems/1",
-                     {"Boot": {"BootSourceOverrideTarget": "Cd", "BootSourceOverrideEnabled": "Once"}})
-                message += ", разовая загрузка с CD включена (перезагрузите сервер)"
-            except Unavailable as e:
-                message += f", но разовую загрузку включить не удалось: {e}"
     elif op == "eject":
         target = ((cd.get("Actions") or {}).get("#VirtualMedia.EjectMedia") or {}).get("target")
         if target:
@@ -424,26 +510,33 @@ def _media(host: str, username: str, password: str, op: str, url: str | None,
         else:
             send("PATCH", cd["_path"], {"Image": None})
         message = "Образ отключён"
-    if op != "status":
-        items = load()
+    if op == "insert" and boot_once:
+        try:
+            sysd = _first_member(get, _link(root, "Systems") or "/redfish/v1/Systems")
+            send("PATCH", sysd.get("@odata.id") or "/redfish/v1/Systems/1",
+                 {"Boot": {"BootSourceOverrideTarget": "Cd", "BootSourceOverrideEnabled": "Once"}})
+            message += ", разовая загрузка с CD включена (перезагрузите сервер)"
+        except Unavailable as e:
+            message += f", но разовую загрузку включить не удалось: {e}"
+    if op != "status" and not cfg_path:
+        items = load(get(vm_path))
     return {"message": message, "media": [_vm_summary(d) for d in items]}
 
 
 def _legacy_summary(image: str | None) -> list[dict]:
     return [{"id": "CD", "name": "Virtual CD/DVD (SMB)", "types": ["CD", "DVD"],
-             "inserted": bool(image), "image": image}]
+             "inserted": bool(image), "image": image, "verified": False}]
 
 
 def media(host: str, username: str, password: str, op: str, url: str | None = None,
           boot_once: bool = False, timeout: float = 20.0, smb: dict | None = None) -> dict:
     """op: status | insert | eject. Возвращает {"media": [...], "message"} либо {"error"}.
 
-    smb — параметры SMB-шары для старых Supermicro (host, share, name): у них нет Redfish
-    VirtualMedia, и образ подключается через старый веб-API BMC.
+    smb — параметры SMB-шары для старых Supermicro (host, share, name).
     """
     rf_res, rf_err = None, ""
     try:
-        res = _media(host, username, password, op, url, boot_once, timeout)
+        res = _media(host, username, password, op, url, boot_once, timeout, smb)
         has_cd = any({"CD", "DVD"} & set(m.get("types") or []) for m in res.get("media") or [])
         if op != "status" or has_cd:
             return res
@@ -456,15 +549,9 @@ def media(host: str, username: str, password: str, op: str, url: str | None = No
         rf_err = f"{type(e).__name__}: {e}"
 
     if op == "insert":
-        if not (smb and smb.get("host") and smb.get("share") and smb.get("name")):
-            log.warning("Виртуальный CD %s: Redfish не дал CD (%s), SMB-параметры не переданы", host, rf_err)
-            if rf_res is not None:
-                return rf_res
-            return {"error": (rf_err or "у BMC нет виртуального CD/DVD")
-                             + "; образ для SMB должен быть выбран из локальной библиотеки"}
-        if smb.get("ready") is False:
-            return {"error": "Для старого Supermicro нужен SMB-сервер (порт 445), но он не запущен: "
-                             + str(smb.get("error") or "нет доступа к порту")}
+        error = _smb_error(smb)
+        if error:
+            return {"error": f"{rf_err}; {error}" if rf_err else error}
         log.info("Виртуальный CD %s: Redfish не дал CD (%s), пробую SMB-API Supermicro: %s",
                  host, rf_err, smb.get("unc"))
         try:
@@ -478,12 +565,12 @@ def media(host: str, username: str, password: str, op: str, url: str | None = No
             return {"error": "Неверный логин или пароль (веб-интерфейс BMC)"}
         except supermicro.LegacyError as e:
             log.warning("Виртуальный CD %s: ошибка веб-API Supermicro: %s", host, e)
-            return {"error": f"Supermicro SMB: {e}"}
+            return {"error": f"{rf_err}; Supermicro SMB: {e}"}
         except Exception as e:
             return {"error": f"Supermicro SMB: {type(e).__name__}: {e}"}
-        image = url or smb["unc"]
+        image = smb.get("unc") or f"\\\\{smb['host']}\\{smb['share']}\\{smb['name']}"
         _LEGACY_MEDIA[host] = {"image": image, "smb": smb}
-        message = "Образ подключён по SMB (Supermicro)"
+        message = "Команда Mount по SMB отправлена. Проверьте Refresh Status в BMC"
         if boot_once:
             if not shutil.which("ipmitool"):
                 message += ", но разовую загрузку включить не удалось: ipmitool не установлен"
@@ -508,7 +595,8 @@ def media(host: str, username: str, password: str, op: str, url: str | None = No
         except Exception as e:
             return {"error": f"Supermicro SMB: {type(e).__name__}: {e}"}
         _LEGACY_MEDIA.pop(host, None)
-        return {"message": "Образ отключён (Supermicro SMB)", "media": _legacy_summary(None)}
+        return {"message": "Команда отключения отправлена. Проверьте Refresh Status в BMC",
+                "media": _legacy_summary(None)}
 
     # status
     st = _LEGACY_MEDIA.get(host)

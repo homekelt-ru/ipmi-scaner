@@ -116,7 +116,7 @@ class ScanService:
             if "error" in res:
                 autoinstall.cleanup(self.cfg.iso.dir, ip=ip)
                 return res
-            res["message"] = "Образ автоустановки собран и подключён. Перезагрузите сервер — установка начнётся сама"
+            res["message"] = "Образ автоустановки собран. " + res["message"]
             return res
         finally:
             with self._clock:

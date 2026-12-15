@@ -96,6 +96,8 @@ class SMBTest(unittest.TestCase):
         cmd, words, rdata, status = self.req(0x72, data=data, tid=0, uid=0)
         self.assertEqual((cmd, status, len(words)), (0x72, 0, 34))
         self.assertEqual(struct.unpack_from("<H", words, 0)[0], 0)
+        # Samba читает домен и имя сервера сразу за ключом, без байта выравнивания.
+        self.assertEqual(rdata[words[33]:].decode("utf-16-le").split("\0")[-1], "")
         # SESSION_SETUP_ANDX
         cmd, words, rdata, status = self.req(0x73, words=b"\x00" * 26, data=b"\x00" * 24, tid=0, uid=0)
         self.assertEqual((cmd, status, len(words)), (0x73, 0, 6))
@@ -338,6 +340,121 @@ class LegacyAPITest(unittest.TestCase):
         host = self._serve(NotFound)
         with self.assertRaises(supermicro.Unsupported):
             supermicro.probe(host, "ADMIN", "pw", timeout=3)
+
+    def test_cgi_error_after_login(self):
+        smb = {"host": "10.0.14.16", "share": "iso", "name": "os.iso"}
+        login = (200, ["SID=example; path=/"], 'self.location="../cgi/url_redirect.cgi?url_name=mainmenu";')
+        ok = (200, [], "OK")
+        for replies, expected in [
+            ([(404, [], "")], "Save.*virtual_media_share_img.cgi.*404"),
+            ([ok, (200, [], "Mount failed")], "Mount.*uisopin.cgi"),
+            ([ok, (200, [], '<script>top.location="../";</script>')], "Mount.*uisopin.cgi"),
+            ([(200, [], '<form action="/cgi/login.cgi">')], "Save.*virtual_media_share_img.cgi"),
+        ]:
+            with self.subTest(expected=expected), \
+                    mock.patch.object(bmc, "_media", side_effect=bmc.Unavailable("нет CD")), \
+                    mock.patch.object(supermicro, "_request", side_effect=[(404, [], ""), login, *replies, ok]) as req:
+                r = bmc.media("test", "user", "pw", "insert", smb=smb)
+                self.assertRegex(r.get("error", ""), expected)
+                self.assertEqual(req.call_args.args[1], "/cgi/logout.cgi")
+                self.assertNotIn("test", bmc._LEGACY_MEDIA)
+
+
+class SupermicroRedfishTest(unittest.TestCase):
+    vm = "/redfish/v1/Managers/1/VM1"
+    cfg = vm + "/CfgCD"
+    smb = {"host": "10.0.14.16", "share": "iso", "name": "os.iso", "ready": True}
+
+    def setUp(self):
+        self.tree = {
+            "/redfish/v1/": {"RedfishVersion": "1.0.1"},
+            "/redfish/v1/Managers": {"Members": [{"@odata.id": "/redfish/v1/Managers/1"}]},
+            "/redfish/v1/Managers/1": {"VirtualMedia": {"@odata.id": self.vm}},
+            self.vm: {"Members": [], "Oem": {"Supermicro": {"VirtualMediaConfig": {"@odata.id": self.cfg}}}},
+            self.cfg: {"Host": "", "Path": "", "Actions": {
+                "#IsoConfig.Mount": {"target": "/redfish/v1/mount"},
+                "#IsoConfig.UnMount": {"target": "/redfish/v1/unmount"}}},
+        }
+        self.writes = []
+        self.mount_response = {}
+        self.attach = True
+        for p in (mock.patch.object(bmc, "_rf_call", side_effect=self.call),
+                  mock.patch.object(supermicro, "_request", side_effect=AssertionError("unexpected CGI")),
+                  mock.patch.object(bmc.time, "sleep")):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def call(self, host, method, path, auth, timeout, body=None):
+        if method == "GET":
+            if path not in self.tree:
+                raise bmc.Unavailable("HTTP 404")
+            return self.tree[path]
+        self.writes.append((method, path, body))
+        if method == "PATCH" and path == self.cfg:
+            self.tree[path].update(body)
+        elif method == "POST" and path == "/redfish/v1/mount":
+            if self.attach and not self.mount_response:
+                self.tree[self.vm]["Members"] = [{"@odata.id": self.vm + "/CD1"}]
+                cfg = self.tree[self.cfg]
+                self.tree[self.vm + "/CD1"] = {"Id": "CD1", "Inserted": True, "Image": cfg["Host"] + cfg["Path"]}
+            return self.mount_response
+        elif method == "POST" and path == "/redfish/v1/unmount":
+            self.tree[self.vm]["Members"] = []
+        else:
+            raise AssertionError(path)
+        return {}
+
+    def test_empty_collection_mount_replace_eject(self):
+        def media(op, **kwargs):
+            res = bmc.media("test", "user", "pw", op, **kwargs)
+            self.assertNotIn("error", res)
+            return res["media"][0]
+
+        self.assertFalse(media("status")["inserted"])
+        self.assertEqual(media("insert", smb=self.smb)["image"], "10.0.14.16/iso/os.iso")
+        self.assertTrue(media("status")["inserted"])
+        self.assertEqual(media("insert", smb={**self.smb, "name": "new.iso"})["image"], "10.0.14.16/iso/new.iso")
+        self.assertFalse(media("eject")["inserted"])
+        self.assertFalse(media("status")["inserted"])
+        self.assertEqual(self.writes[0], ("PATCH", self.cfg, {"Host": "10.0.14.16", "Path": "/iso/os.iso"}))
+        self.assertEqual([path.rsplit("/", 1)[-1] for _, path, _ in self.writes],
+                         ["CfgCD", "mount", "unmount", "CfgCD", "mount", "unmount"])
+        supermicro._request.assert_not_called()
+
+    def test_missing_oem_link_and_mount_error(self):
+        del self.tree[self.vm]["Oem"]
+        self.mount_response = {"error": {"message": "Share unreachable"}}
+        r = bmc.media("test", "user", "pw", "insert", smb=self.smb)
+        self.assertIn("Mount", r["error"])
+        self.assertIn("Share unreachable", r["error"])
+        supermicro._request.assert_not_called()
+
+    def test_missing_config_falls_back_to_web_api(self):
+        del self.tree[self.cfg]
+        with mock.patch.object(supermicro, "mount") as mount:
+            r = bmc.media("test", "user", "pw", "insert", smb=self.smb)
+        self.addCleanup(bmc._LEGACY_MEDIA.pop, "test", None)
+        mount.assert_called_once()
+        self.assertFalse(self.writes)
+        self.assertFalse(r["media"][0]["verified"])
+
+    def test_stale_image_is_not_a_mounted_cd(self):
+        self.tree[self.vm]["Members"] = [{"@odata.id": self.vm + "/CD1"}]
+        self.tree[self.vm + "/CD1"] = {"Id": "CD1", "Inserted": False, "Image": "10.0.14.16/iso/os.iso"}
+        self.assertFalse(bmc.media("test", "user", "pw", "status")["media"][0]["inserted"])
+
+    def test_no_cd_after_mount(self):
+        self.attach = False
+        r = bmc.media("test", "user", "pw", "insert", smb=self.smb, boot_once=True)
+        self.assertIn("Mount", r["error"])
+        self.assertEqual(len(self.writes), 2)
+        supermicro._request.assert_not_called()
+
+    def test_no_smb_no_writes(self):
+        r = bmc.media("test", "user", "pw", "insert", url="http://test/os.iso")
+        self.assertIn("библиотеки", r["error"])
+        self.assertFalse(self.writes)
+        supermicro._request.assert_not_called()
 
 
 # ---------------------------------------------------------------- интеграция с bmc/service

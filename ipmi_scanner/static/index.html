@@ -510,8 +510,8 @@ $("#aiGo").onclick = async () => {
       password: $("#aiPass").value, disk: v("#aiDisk"), iface: v("#aiIface"), timezone: v("#aiTz") });
     if (!r.ok) return fail(r.message || r.error || "Ошибка");
     aiSave(); $("#aiPass").value = ""; $("#aiConfirm").checked = false; showMedia(r);
-    msg.innerHTML = `<div class="result ok"><b>Образ собран и подключён к виртуальному CD.</b><ol>
-      <li>Перезагрузите сервер (iLO → Power → Reset или из ОС) — загрузка пойдёт с образа.</li>
+    msg.innerHTML = `<div class="result ok"><b>${esc(r.message)}</b><ol>
+      <li>Проверьте подключение ISO и разовую загрузку с CD в BMC, затем перезагрузите сервер.</li>
       <li>Дождитесь окончания установки, сервер перезагрузится сам. На Gen8 загрузка с виртуального CD идёт долго (до 15 минут).</li>
       <li>Затем нажмите «Отключить» на вкладке «Виртуальный CD» и войдите: <span class="mono">ssh root@${esc(v("#aiAddr"))}</span></li></ol></div>`;
   } catch (e) { fail("Нет ответа от сервиса (сборка могла быть прервана): " + e); }
@@ -564,7 +564,11 @@ function showMedia(r) {
   const cd = (r.media || []).filter(m => m.types.includes("CD") || m.types.includes("DVD"));
   $("#vmStatus").innerHTML = (r.ok ? "" : `<div class="bad">${esc(r.message || "Ошибка")}</div>`) +
     (r.ok && r.message ? `<div>${esc(r.message)}</div>` : "") +
-    cd.map(m => `<div class="muted">${esc(m.name || "CD/DVD")}: ${m.inserted ? "подключён " + esc(m.image || "") : "не подключён"}</div>`).join("");
+    cd.map(m => {
+      const state = m.verified === false ? "статус не подтверждён" + (m.image ? ", запрошен " + m.image : "")
+        : m.inserted ? "подключён " + (m.image || "") : "не подключён";
+      return `<div class="muted">${esc(m.name || "CD/DVD")}: ${esc(state)}</div>`;
+    }).join("");
 }
 async function mediaCall(body) {
   if (!(await saveCreds())) return;

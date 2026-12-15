@@ -141,8 +141,9 @@ class _Req:
 
 
 class _Session:
-    def __init__(self, root: str):
+    def __init__(self, root: str, peer: str):
         self.root = root
+        self.peer = peer
         self.unicode = True
         self.uid = 1
         self.tid = 1
@@ -168,6 +169,7 @@ class _Session:
         path = os.path.join(os.path.realpath(self.root), name)
         self.file = open(path, "rb")
         self.file_name, self.file_size, self.file_mtime = name, size, mtime
+        log.info("SMB: %s открыл %s (%d байт)", self.peer, name, size)
 
 
 def _response(req: _Req, status: int = STATUS_OK, words: bytes = b"", data: bytes = b"",
@@ -225,7 +227,10 @@ def _handle_negotiate(sess: _Session, req: _Req) -> bytes:
     sess.unicode = bool(req.flags2 & FLAGS2_UNICODE)
     if not sess.unicode:
         struct.pack_into("<I", w, 19, caps & ~CAP_UNICODE)
-    resp = bytearray(_response(req, words=bytes(w), data=b"\x00\x00\x00\x00\x00"))
+    # В NEGOTIATE домен и имя сервера идут сразу за ключом, без выравнивания.
+    # Лишний байт ломает декодирование UTF-16LE в Samba (NT_STATUS_INVALID_PARAMETER).
+    names = _utf16("\0\0") if sess.unicode else b"\0\0"
+    resp = bytearray(_response(req, words=bytes(w), data=names))
     struct.pack_into("<H", resp, 10, FLAGS2_NT_STATUS | (FLAGS2_UNICODE if sess.unicode else 0))
     return bytes(resp)
 
@@ -557,7 +562,8 @@ def _write_packet(sock: socket.socket, typ: int, data: bytes) -> None:
 
 
 def _serve_conn(conn: socket.socket, root: str, addr) -> None:
-    sess = _Session(root)
+    sess = _Session(root, addr[0])
+    log.info("SMB: подключение от %s", addr[0])
     try:
         conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         while True:
