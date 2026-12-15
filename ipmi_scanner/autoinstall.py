@@ -84,9 +84,9 @@ def validate(p: dict) -> dict:
     if not _IFACE_RE.fullmatch(nic):
         raise ValueError("Интерфейс: например eno1 (пусто — первый с линком)")
     c["iface"] = nic
-    tz = str(p.get("timezone") or "").strip() or "Europe/Moscow"
+    tz = str(p.get("timezone") or "").strip() or "Asia/Yekaterinburg"
     if not _TZ_RE.fullmatch(tz):
-        raise ValueError("Часовой пояс: например Europe/Moscow")
+        raise ValueError("Часовой пояс: например Asia/Yekaterinburg")
     c["timezone"] = tz
     return c
 

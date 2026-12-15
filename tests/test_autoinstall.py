@@ -30,7 +30,7 @@ label linux
 class ValidateTest(unittest.TestCase):
     def test_ok(self):
         c = ai.validate(GOOD)
-        self.assertEqual((c["netmask"], c["dns"], c["iface"], c["timezone"]), ("255.255.255.0", ["8.8.8.8", "1.1.1.1"], "link", "Europe/Moscow"))
+        self.assertEqual((c["netmask"], c["dns"], c["iface"], c["timezone"]), ("255.255.255.0", ["8.8.8.8", "1.1.1.1"], "link", "Asia/Yekaterinburg"))
 
     def test_bad(self):
         for k, v in [("address", "300.1.1.1"), ("gateway", "10.0.0.1"), ("netmask", "99"), ("hostname", "bad host;rm"),
