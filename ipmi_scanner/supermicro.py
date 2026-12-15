@@ -37,11 +37,12 @@ class LegacyError(Exception):
 
 def _request(host: str, path: str, data: dict[str, str] | None = None, *,
              cookie: str | None = None, referer: str | None = None, timeout: float = 20.0,
-             method: str | None = None) -> tuple[int, list[str], str]:
+             method: str | None = None, scheme: str | None = None) -> tuple[int, list[str], str]:
     body = None
     if data is not None:
         body = urllib.parse.urlencode(data).encode()
-    req = urllib.request.Request(f"{SCHEME}://{host}{path}", data=body, method=method or ("POST" if body is not None else "GET"))
+    url = f"{scheme or SCHEME}://{host}{path}"
+    req = urllib.request.Request(url, data=body, method=method or ("POST" if body is not None else "GET"))
     req.add_header("User-Agent", "Mozilla/5.0 (ipmi-scanner)")
     if body is not None:
         req.add_header("Content-Type", "application/x-www-form-urlencoded")
@@ -71,9 +72,10 @@ def _hapi(body: str) -> int | None:
 
 # ---------------------------------------------------------------- /rpc/* (старый ATEN)
 
-def _rpc_login(host: str, user: str, password: str, timeout: float) -> str:
+def _rpc_login(host: str, user: str, password: str, timeout: float, scheme: str = SCHEME) -> str:
     code, _, body = _request(host, "/rpc/WEBSES/create.asp",
-                             {"WEBVAR_USERNAME": user, "WEBVAR_PASSWORD": password}, timeout=timeout)
+                             {"WEBVAR_USERNAME": user, "WEBVAR_PASSWORD": password}, timeout=timeout,
+                             scheme=scheme)
     if code == 404 or ("HAPI_STATUS" not in body and "WEBVAR_JSONVAR_WEB_SESSION" not in body):
         raise Unsupported()
     tok = _COOKIE_RE.search(body)
@@ -82,21 +84,23 @@ def _rpc_login(host: str, user: str, password: str, timeout: float) -> str:
     raise AuthFailed()
 
 
-def _rpc_post(host: str, path: str, token: str, data: dict[str, str], timeout: float) -> tuple[int, str]:
-    code, _, body = _request(host, path, data, cookie=f"SessionCookie={token}", timeout=timeout)
+def _rpc_post(host: str, path: str, token: str, data: dict[str, str], timeout: float,
+              scheme: str = SCHEME) -> tuple[int, str]:
+    code, _, body = _request(host, path, data, cookie=f"SessionCookie={token}", timeout=timeout, scheme=scheme)
     if code == 404:
         raise Unsupported()
     return code, body
 
 
-def _rpc_logout(host: str, token: str, timeout: float) -> None:
+def _rpc_logout(host: str, token: str, timeout: float, scheme: str = SCHEME) -> None:
     try:
-        _request(host, "/rpc/WEBSES/logout.asp", {}, cookie=f"SessionCookie={token}", timeout=min(timeout, 5))
+        _request(host, "/rpc/WEBSES/logout.asp", {}, cookie=f"SessionCookie={token}",
+                 timeout=min(timeout, 5), scheme=scheme)
     except Exception:
         pass
 
 
-def _rpc_mount(host: str, token: str, smb: dict, timeout: float) -> None:
+def _rpc_mount(host: str, token: str, smb: dict, timeout: float, scheme: str = SCHEME) -> None:
     host_smb, share, name = smb["host"], smb["share"], smb["name"]
     base = {"VMDrive": "1", "ImageType": "1", "ShareHost": host_smb, "ShareName": share,
             "Username": "", "Password": ""}
@@ -110,7 +114,7 @@ def _rpc_mount(host: str, token: str, smb: dict, timeout: float) -> None:
     last = ""
     for i, form in enumerate(variants):
         try:
-            code, body = _rpc_post(host, "/rpc/setvmdrive.asp", token, form, timeout)
+            code, body = _rpc_post(host, "/rpc/setvmdrive.asp", token, form, timeout, scheme=scheme)
         except Unsupported:
             raise
         if code == 200 and _hapi(body) in (0, None):
@@ -122,8 +126,8 @@ def _rpc_mount(host: str, token: str, smb: dict, timeout: float) -> None:
     raise LegacyError(f"setvmdrive.asp: не удалось подключить образ ({last or 'нет ответа'})")
 
 
-def _rpc_eject(host: str, token: str, timeout: float) -> None:
-    code, body = _rpc_post(host, "/rpc/unsetvmdrive.asp", token, {"Type": "1"}, timeout)
+def _rpc_eject(host: str, token: str, timeout: float, scheme: str = SCHEME) -> None:
+    code, body = _rpc_post(host, "/rpc/unsetvmdrive.asp", token, {"Type": "1"}, timeout, scheme=scheme)
     if code != 200:
         raise LegacyError(f"unsetvmdrive.asp: HTTP {code}")
     h = _hapi(body)
@@ -133,8 +137,9 @@ def _rpc_eject(host: str, token: str, timeout: float) -> None:
 
 # ---------------------------------------------------------------- /cgi/* (ATEN lighttpd)
 
-def _cgi_login(host: str, user: str, password: str, timeout: float) -> str:
-    code, cookies, body = _request(host, "/cgi/login.cgi", {"name": user, "pwd": password}, timeout=timeout)
+def _cgi_login(host: str, user: str, password: str, timeout: float, scheme: str = SCHEME) -> str:
+    code, cookies, body = _request(host, "/cgi/login.cgi", {"name": user, "pwd": password},
+                                   timeout=timeout, scheme=scheme)
     if code == 404:
         raise Unsupported()
     sid = ""
@@ -153,22 +158,23 @@ def _cgi_cookie(sid: str) -> str:
     return f"SID={sid}; langSetFlag=0; language=English"
 
 
-def _cgi_referer(host: str) -> str:
-    return f"{SCHEME}://{host}/cgi/url_redirect.cgi?url_name=man_ikvm"
+def _cgi_referer(host: str, scheme: str = SCHEME) -> str:
+    return f"{scheme}://{host}/cgi/url_redirect.cgi?url_name=man_ikvm"
 
 
-def _cgi_logout(host: str, sid: str, timeout: float) -> None:
+def _cgi_logout(host: str, sid: str, timeout: float, scheme: str = SCHEME) -> None:
     try:
-        _request(host, "/cgi/logout.cgi", cookie=_cgi_cookie(sid), timeout=min(timeout, 5))
+        _request(host, "/cgi/logout.cgi", cookie=_cgi_cookie(sid), timeout=min(timeout, 5), scheme=scheme)
     except Exception:
         pass
 
 
-def _cgi_mount(host: str, sid: str, smb: dict, timeout: float) -> None:
+def _cgi_mount(host: str, sid: str, smb: dict, timeout: float, scheme: str = SCHEME) -> None:
     path = f"\\{smb['share']}\\{smb['name']}"
     form = {"host": smb["host"], "path": path, "user": "", "pwd": "", "_": ""}
     code, _, body = _request(host, "/cgi/virtual_media_share_img.cgi", form,
-                             cookie=_cgi_cookie(sid), referer=_cgi_referer(host), timeout=timeout)
+                             cookie=_cgi_cookie(sid), referer=_cgi_referer(host, scheme), timeout=timeout,
+                             scheme=scheme)
     if code == 404:
         raise Unsupported()
     if code != 200 or "login_alert" in body:
@@ -179,70 +185,92 @@ def _cgi_mount(host: str, sid: str, smb: dict, timeout: float) -> None:
         txt = " ".join(txt.split())[:200]
         raise LegacyError(f"virtual_media_share_img.cgi: {txt or 'ошибка'}")
     code, _, body = _request(host, "/cgi/uisopin.cgi", {},
-                             cookie=_cgi_cookie(sid), referer=_cgi_referer(host), timeout=timeout)
+                             cookie=_cgi_cookie(sid), referer=_cgi_referer(host, scheme), timeout=timeout,
+                             scheme=scheme)
     if code != 200 or "login_alert" in body:
         raise LegacyError(f"uisopin.cgi: HTTP {code}")
 
 
-def _cgi_eject(host: str, sid: str, timeout: float) -> None:
+def _cgi_eject(host: str, sid: str, timeout: float, scheme: str = SCHEME) -> None:
     # В старом CGI-интерфейсе отдельного документа нет: очищаем параметры шары и применяем.
     form = {"host": "", "path": "", "user": "", "pwd": "", "_": ""}
     code, _, body = _request(host, "/cgi/virtual_media_share_img.cgi", form,
-                             cookie=_cgi_cookie(sid), referer=_cgi_referer(host), timeout=timeout)
+                             cookie=_cgi_cookie(sid), referer=_cgi_referer(host, scheme), timeout=timeout,
+                             scheme=scheme)
     if code == 404:
         raise Unsupported()
     if code != 200 or "login_alert" in body:
         raise LegacyError(f"virtual_media_share_img.cgi: HTTP {code}")
     code, _, body = _request(host, "/cgi/uisopin.cgi", {},
-                             cookie=_cgi_cookie(sid), referer=_cgi_referer(host), timeout=timeout)
+                             cookie=_cgi_cookie(sid), referer=_cgi_referer(host, scheme), timeout=timeout,
+                             scheme=scheme)
     if code != 200:
         raise LegacyError(f"uisopin.cgi: HTTP {code}")
 
 
 # ---------------------------------------------------------------- вход для обоих вариантов
 
-def _login(host: str, user: str, password: str, timeout: float) -> tuple[str, str]:
-    """Возвращает (вариант, токен/SID)."""
-    try:
-        return "rpc", _rpc_login(host, user, password, timeout)
-    except Unsupported:
-        pass
-    return "cgi", _cgi_login(host, user, password, timeout)
+def _login(host: str, user: str, password: str, timeout: float) -> tuple[str, str, str]:
+    """Возвращает (вариант, токен/SID, схема). Пробует HTTPS, затем HTTP."""
+    schemes = [SCHEME] if SCHEME != "https" else ["https", "http"]
+    last: Exception | None = None
+    for scheme in schemes:
+        try:
+            return "rpc", _rpc_login(host, user, password, timeout, scheme=scheme), scheme
+        except Unsupported:
+            pass
+        except AuthFailed:
+            raise
+        except LegacyError as e:
+            last = e
+            continue
+        try:
+            return "cgi", _cgi_login(host, user, password, timeout, scheme=scheme), scheme
+        except Unsupported:
+            continue
+        except AuthFailed:
+            raise
+        except LegacyError as e:
+            last = e
+            continue
+    if isinstance(last, LegacyError):
+        raise last
+    raise Unsupported()
 
 
 def mount(host: str, user: str, password: str, smb: dict, timeout: float = 20.0) -> None:
-    variant, token = _login(host, user, password, timeout)
+    variant, token, scheme = _login(host, user, password, timeout)
     if variant == "rpc":
         try:
-            _rpc_mount(host, token, smb, timeout)
+            _rpc_mount(host, token, smb, timeout, scheme=scheme)
         finally:
-            _rpc_logout(host, token, timeout)
+            _rpc_logout(host, token, timeout, scheme=scheme)
     else:
         try:
-            _cgi_mount(host, token, smb, timeout)
+            _cgi_mount(host, token, smb, timeout, scheme=scheme)
         finally:
-            _cgi_logout(host, token, timeout)
+            _cgi_logout(host, token, timeout, scheme=scheme)
 
 
 def eject(host: str, user: str, password: str, timeout: float = 20.0) -> None:
-    variant, token = _login(host, user, password, timeout)
+    variant, token, scheme = _login(host, user, password, timeout)
     if variant == "rpc":
         try:
-            _rpc_eject(host, token, timeout)
+            _rpc_eject(host, token, timeout, scheme=scheme)
         finally:
-            _rpc_logout(host, token, timeout)
+            _rpc_logout(host, token, timeout, scheme=scheme)
     else:
         try:
-            _cgi_eject(host, token, timeout)
+            _cgi_eject(host, token, timeout, scheme=scheme)
         finally:
-            _cgi_logout(host, token, timeout)
+            _cgi_logout(host, token, timeout, scheme=scheme)
 
 
 def probe(host: str, user: str, password: str, timeout: float = 20.0) -> bool:
     """Есть ли у BMC старый веб-API Supermicro; сессия сразу закрывается."""
-    variant, token = _login(host, user, password, timeout)
+    variant, token, scheme = _login(host, user, password, timeout)
     if variant == "rpc":
-        _rpc_logout(host, token, timeout)
+        _rpc_logout(host, token, timeout, scheme=scheme)
     else:
-        _cgi_logout(host, token, timeout)
+        _cgi_logout(host, token, timeout, scheme=scheme)
     return True
