@@ -18,7 +18,7 @@ import time
 import urllib.error
 import urllib.request
 
-from . import supermicro
+from . import smbserver, supermicro
 
 SCHEME = "https"  # в тестах подменяется на http
 _LEGACY_MEDIA: dict[str, dict] = {}  # host -> последняя подключённая SMB-шара (для status)
@@ -365,7 +365,17 @@ def _smb_error(smb: dict | None) -> str:
     return ""
 
 
-def _smc_media(send, reload, cfg_path: str, cfg: dict, items: list[dict], op: str,
+def _smb_image(smb: dict) -> str:
+    return smb.get("unc") or f"\\\\{smb['host']}\\{smb['share']}\\{smb['name']}"
+
+
+def _smb_reading(host: str, request: dict) -> bool:
+    # Адрес веб-интерфейса может включать порт, SMB-сервер видит только IPv4.
+    peer = host.partition(":")[0]
+    return smbserver.is_reading(peer, request["smb"]["name"], request["started"])
+
+
+def _smc_media(host: str, send, reload, cfg_path: str, cfg: dict, items: list[dict], op: str,
                smb: dict | None, web_action=None) -> tuple[str, list[dict]]:
     """Supermicro X11: проверяем через VM1 как Redfish, так и команды веб-интерфейса."""
     actions = cfg.get("Actions") or {}
@@ -382,28 +392,47 @@ def _smc_media(send, reload, cfg_path: str, cfg: dict, items: list[dict], op: st
 
     def change(action):
         nonlocal items
+        pending = None
         if web_action:
+            if action == "Mount":
+                pending = {"image": _smb_image(smb), "smb": smb, "started": time.monotonic()}
             web_action(action)
         else:
             name = "IsoConfig." + action
             target = (actions.get("#" + name) or {}).get("target") or f"{cfg_path}/Actions/{name}"
             write(action, "POST", target, {})
         # У BMC обновление списка носителей может отставать от ответа на POST.
-        for attempt in range(7 if web_action else 5):
+        attempts = 7 if web_action else 5
+        for attempt in range(attempts):
             if attempt:
                 time.sleep(1 if web_action else 0.5)
             try:
                 items = reload()
             except Unavailable as e:
+                if pending:
+                    # Отказ проверки после успешного CGI не означает отказ Mount.
+                    log.info("Supermicro %s: статус VM1 после Mount недоступен: %s", host, e)
+                    items = []
+                    _LEGACY_MEDIA[host] = pending
+                    return
                 raise Unavailable(f"{action}: не удалось проверить состояние VM1: {e}") from None
             cd = _find_cd(items)
             inserted = bool(cd and _vm_summary(cd)["inserted"])
             if action == "UnMount" and not inserted:
+                previous = _LEGACY_MEDIA.get(host)
+                if previous and "started" in previous and _smb_reading(host, previous):
+                    continue
+                _LEGACY_MEDIA.pop(host, None)
                 return
             if action == "Mount" and inserted:
                 image = str(cd.get("Image") or cd.get("ImageName") or "").replace("\\", "/")
                 if not image or image.rsplit("/", 1)[-1] == smb["name"]:
+                    _LEGACY_MEDIA.pop(host, None)
                     return
+            # X11 может не показывать в VM1 диск, подключённый через op.cgi.
+            if pending and not inserted and (_smb_reading(host, pending) or attempt == attempts - 1):
+                _LEGACY_MEDIA[host] = pending
+                return
         hint = f". Проверьте доступ BMC к {smb['host']}:445" if action == "Mount" else ""
         raise Unavailable(f"{action}: BMC не подтвердил изменение состояния CD/DVD в VM1{hint}")
 
@@ -412,7 +441,9 @@ def _smc_media(send, reload, cfg_path: str, cfg: dict, items: list[dict], op: st
         if error:
             raise Unavailable(error)
     cd = _find_cd(items)
-    if op in ("insert", "eject") and cd and _vm_summary(cd)["inserted"]:
+    attached = cd and _vm_summary(cd)["inserted"]
+    web_eject = web_action and (op == "eject" or host in _LEGACY_MEDIA)
+    if op in ("insert", "eject") and (attached or web_eject):
         change("UnMount")
     message = ""
     if op == "insert":
@@ -499,7 +530,7 @@ def _media(host: str, username: str, password: str, op: str, url: str | None,
             items = load(get(vm_path))
         # После первой записи не повторяем операцию через CGI: она могла уже выполниться.
         try:
-            message, items = _smc_media(send, lambda: load(get(vm_path)), cfg_path, cfg, items, op, smb, web_action)
+            message, items = _smc_media(host, send, lambda: load(get(vm_path)), cfg_path, cfg, items, op, smb, web_action)
         except supermicro.AuthFailed:
             return {"error": "Неверный логин или пароль (веб-интерфейс BMC)"}
         except (supermicro.LegacyError, supermicro.Unsupported) as e:
@@ -509,8 +540,24 @@ def _media(host: str, username: str, password: str, op: str, url: str | None,
             return result
         except Unavailable as e:
             return {"error": f"Supermicro SMB: {e}"}
-        if web_action:
-            _LEGACY_MEDIA.pop(host, None)
+        cached = _LEGACY_MEDIA.get(host)
+        if cached and "started" in cached and op in ("status", "insert"):
+            cd = _find_cd(items)
+            if cd and _vm_summary(cd)["inserted"]:
+                _LEGACY_MEDIA.pop(host, None)
+            else:
+                reading = _smb_reading(host, cached)
+                media = _legacy_summary(cached["image"])
+                media[0].update(verified=reading, inserted=reading)
+                if reading:
+                    message = "BMC читает выбранный образ по SMB"
+                    if op == "insert" and boot_once:
+                        message += _boot_cd_ipmi(host, username, password, timeout)
+                else:
+                    message = "Команда Mount отправлена. Проверьте Refresh Status в BMC"
+                    if op == "insert" and boot_once:
+                        message += ". Разовая загрузка не задана"
+                return {"message": message, "media": media}
     elif op != "status" and cd is None:
         found = ", ".join(
             f"{d.get('Name') or d.get('Id') or '?'} [{', '.join(_media_types(d)) or 'тип не указан'}]"
@@ -610,7 +657,7 @@ def media(host: str, username: str, password: str, op: str, url: str | None = No
                     "manual_smb": {"host": smb["host"], "path": f"\\{smb['share']}\\{smb['name']}"}}
         except Exception as e:
             return {"error": f"Supermicro SMB: {type(e).__name__}: {e}"}
-        image = smb.get("unc") or f"\\\\{smb['host']}\\{smb['share']}\\{smb['name']}"
+        image = _smb_image(smb)
         _LEGACY_MEDIA[host] = {"image": image, "smb": smb}
         message = "Команда Mount по SMB отправлена. Проверьте Refresh Status в BMC"
         if boot_once:

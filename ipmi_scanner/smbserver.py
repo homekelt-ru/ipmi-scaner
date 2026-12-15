@@ -141,9 +141,12 @@ class _Req:
 
 
 class _Session:
-    def __init__(self, root: str, peer: str):
-        self.root = root
+    def __init__(self, server: SMB1Server, peer: str):
+        self.server = server
+        self.root = server.root
         self.peer = peer
+        self.opened_at = 0.0
+        self.reading = False
         self.unicode = True
         self.uid = 1
         self.tid = 1
@@ -155,6 +158,10 @@ class _Session:
         self.file_mtime = time.time()
 
     def close_file(self):
+        if self.reading:
+            with self.server.readers_lock:
+                self.server.readers.discard(self)
+            self.reading = False
         if self.file is not None:
             try:
                 self.file.close()
@@ -168,6 +175,7 @@ class _Session:
         self.close_file()
         path = os.path.join(os.path.realpath(self.root), name)
         self.file = open(path, "rb")
+        self.opened_at = time.monotonic()
         self.file_name, self.file_size, self.file_mtime = name, size, mtime
         log.info("SMB: %s открыл %s (%d байт)", self.peer, name, size)
 
@@ -535,8 +543,10 @@ def _handle(sess: _Session, req: _Req) -> bytes | None:
     if req.cmd == CMD_TRANSACTION2:
         return _handle_trans2(sess, req)
     if req.cmd == CMD_TREE_DISCONNECT:
+        sess.close_file()
         return _response(req)
     if req.cmd == CMD_LOGOFF_ANDX:
+        sess.close_file()
         w = bytearray(4)
         w[0] = 0xFF
         return _response(req, words=bytes(w))
@@ -561,8 +571,8 @@ def _write_packet(sock: socket.socket, typ: int, data: bytes) -> None:
     sock.sendall(bytes([typ, (n >> 16) & 0xFF, (n >> 8) & 0xFF, n & 0xFF]) + data)
 
 
-def _serve_conn(conn: socket.socket, root: str, addr) -> None:
-    sess = _Session(root, addr[0])
+def _serve_conn(conn: socket.socket, server: SMB1Server, addr) -> None:
+    sess = _Session(server, addr[0])
     log.info("SMB: подключение от %s", addr[0])
     try:
         conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
@@ -587,6 +597,12 @@ def _serve_conn(conn: socket.socket, root: str, addr) -> None:
                 break
             if resp is not None:
                 _write_packet(conn, 0x00, resp)
+                # READ_ANDX: 60 байт до данных. Открытие и чтение EOF не считаем.
+                if req.cmd == CMD_READ_ANDX and not sess.reading and len(resp) > 60:
+                    sess.reading = True
+                    with server.readers_lock:
+                        server.readers.add(sess)
+                    log.info("SMB: %s читает %s", sess.peer, sess.file_name)
     except (EOFError, OSError):
         pass
     finally:
@@ -607,6 +623,8 @@ class SMB1Server:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self.error: str | None = None
+        self.readers: set[_Session] = set()
+        self.readers_lock = threading.Lock()
 
     @property
     def running(self) -> bool:
@@ -638,7 +656,7 @@ class SMB1Server:
                 continue
             except OSError:
                 break
-            threading.Thread(target=_serve_conn, args=(conn, self.root, addr), daemon=True).start()
+            threading.Thread(target=_serve_conn, args=(conn, self, addr), daemon=True).start()
 
     def shutdown(self) -> None:
         self._stop.set()
@@ -658,6 +676,16 @@ _start_error: str | None = None
 
 def is_running() -> bool:
     return bool(_server and _server.running)
+
+
+def is_reading(peer: str, name: str, since: float = 0.0) -> bool:
+    """Этот BMC открыл указанный образ после since и уже получил данные по SMB."""
+    server = _server
+    if not server or not server.running:
+        return False
+    with server.readers_lock:
+        return any(s.peer == peer and s.file_name.casefold() == name.casefold() and s.opened_at >= since
+                   for s in server.readers)
 
 
 def start_error() -> str | None:
