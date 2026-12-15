@@ -366,8 +366,8 @@ def _smb_error(smb: dict | None) -> str:
 
 
 def _smc_media(send, reload, cfg_path: str, cfg: dict, items: list[dict], op: str,
-               smb: dict | None) -> tuple[str, list[dict]]:
-    """Supermicro Redfish 1.0: CD появляется в VM1 только после IsoConfig.Mount."""
+               smb: dict | None, web_action=None) -> tuple[str, list[dict]]:
+    """Supermicro X11: проверяем через VM1 как Redfish, так и команды веб-интерфейса."""
     actions = cfg.get("Actions") or {}
 
     def write(stage, method, path, body):
@@ -382,13 +382,16 @@ def _smc_media(send, reload, cfg_path: str, cfg: dict, items: list[dict], op: st
 
     def change(action):
         nonlocal items
-        name = "IsoConfig." + action
-        target = (actions.get("#" + name) or {}).get("target") or f"{cfg_path}/Actions/{name}"
-        write(action, "POST", target, {})
+        if web_action:
+            web_action(action)
+        else:
+            name = "IsoConfig." + action
+            target = (actions.get("#" + name) or {}).get("target") or f"{cfg_path}/Actions/{name}"
+            write(action, "POST", target, {})
         # У BMC обновление списка носителей может отставать от ответа на POST.
-        for attempt in range(5):
+        for attempt in range(7 if web_action else 5):
             if attempt:
-                time.sleep(0.5)
+                time.sleep(1 if web_action else 0.5)
             try:
                 items = reload()
             except Unavailable as e:
@@ -413,9 +416,10 @@ def _smc_media(send, reload, cfg_path: str, cfg: dict, items: list[dict], op: st
         change("UnMount")
     message = ""
     if op == "insert":
-        write("Save", "PATCH", cfg_path, {"Host": smb["host"], "Path": f"/{smb['share']}/{smb['name']}"})
+        if not web_action:
+            write("Save", "PATCH", cfg_path, {"Host": smb["host"], "Path": f"/{smb['share']}/{smb['name']}"})
         change("Mount")
-        message = "Образ подключён по SMB (Supermicro Redfish)"
+        message = "Образ подключён по SMB (Supermicro)"
     elif op == "eject":
         message = "Образ отключён (Supermicro SMB)"
     if _find_cd(items) is None:
@@ -470,6 +474,7 @@ def _media(host: str, username: str, password: str, op: str, url: str | None,
         # Некоторые старые прошивки не публикуют ссылку Oem (Supermicro FAQ 32432).
         cfg_path = "/redfish/v1/Managers/1/VM1/CfgCD"
     message = ""
+    web_action = None
     if cfg_path:
         # На X11 список VM1 доступен и без лицензии на настройку CfgCD.
         cfg = {}
@@ -477,19 +482,35 @@ def _media(host: str, username: str, password: str, op: str, url: str | None,
             try:
                 cfg = get(cfg_path)
             except Unavailable as e:
-                if str(e).startswith("HTTP 403") and "license" in str(e).lower():
-                    raise Unavailable("Supermicro Redfish: для настройки ISO через CfgCD нужна лицензия (HTTP 403)") from None
-                raise Unavailable(f"Supermicro GET {cfg_path}: {e}") from None
-            if "error" in cfg or not ({"Host", "Path"} <= cfg.keys() or "#IsoConfig.Mount" in (cfg.get("Actions") or {})):
-                raise Unavailable(f"Supermicro {cfg_path}: нет параметров ISO")
+                if not (str(e).startswith("HTTP 403") and "license" in str(e).lower()):
+                    raise Unavailable(f"Supermicro GET {cfg_path}: {e}") from None
+
+                def web_action(action):
+                    if action == "Mount":
+                        supermicro.mount(host, username, password, smb, timeout=timeout)
+                    else:
+                        supermicro.eject(host, username, password, timeout=timeout)
+
+            else:
+                if "error" in cfg or not ({"Host", "Path"} <= cfg.keys() or "#IsoConfig.Mount" in (cfg.get("Actions") or {})):
+                    raise Unavailable(f"Supermicro {cfg_path}: нет параметров ISO")
         if cfg_path.endswith("/VM1/CfgCD") and vm_path.rstrip("/") != cfg_path.rsplit("/", 1)[0]:
             vm_path = cfg_path.rsplit("/", 1)[0]
             items = load(get(vm_path))
         # После первой записи не повторяем операцию через CGI: она могла уже выполниться.
         try:
-            message, items = _smc_media(send, lambda: load(get(vm_path)), cfg_path, cfg, items, op, smb)
+            message, items = _smc_media(send, lambda: load(get(vm_path)), cfg_path, cfg, items, op, smb, web_action)
+        except supermicro.AuthFailed:
+            return {"error": "Неверный логин или пароль (веб-интерфейс BMC)"}
+        except (supermicro.LegacyError, supermicro.Unsupported) as e:
+            result = {"error": f"Supermicro Redfish: для CfgCD нужна лицензия (HTTP 403); Supermicro SMB: {e}"}
+            if op == "insert":
+                result["manual_smb"] = {"host": smb["host"], "path": f"\\{smb['share']}\\{smb['name']}"}
+            return result
         except Unavailable as e:
-            return {"error": f"Supermicro Redfish SMB: {e}"}
+            return {"error": f"Supermicro SMB: {e}"}
+        if web_action:
+            _LEGACY_MEDIA.pop(host, None)
     elif op != "status" and cd is None:
         found = ", ".join(
             f"{d.get('Name') or d.get('Id') or '?'} [{', '.join(_media_types(d)) or 'тип не указан'}]"
@@ -518,7 +539,9 @@ def _media(host: str, username: str, password: str, op: str, url: str | None,
         else:
             send("PATCH", cd["_path"], {"Image": None})
         message = "Образ отключён"
-    if op == "insert" and boot_once:
+    if op == "insert" and boot_once and web_action:
+        message += _boot_cd_ipmi(host, username, password, timeout)
+    elif op == "insert" and boot_once:
         try:
             sysd = _first_member(get, _link(root, "Systems") or "/redfish/v1/Systems")
             send("PATCH", sysd.get("@odata.id") or "/redfish/v1/Systems/1",
@@ -529,6 +552,16 @@ def _media(host: str, username: str, password: str, op: str, url: str | None,
     if op != "status" and not cfg_path:
         items = load(get(vm_path))
     return {"message": message, "media": [_vm_summary(d) for d in items]}
+
+
+def _boot_cd_ipmi(host: str, username: str, password: str, timeout: float) -> str:
+    if not shutil.which("ipmitool"):
+        return ", но разовую загрузку включить не удалось: ipmitool не установлен"
+    rc, _, err = _ipmitool(host, username, password, ["chassis", "bootdev", "cdrom"], timeout)
+    if rc == 0:
+        return ", разовая загрузка с CD включена (перезагрузите сервер)"
+    detail = (err.strip().splitlines() or ["ошибка"])[-1][:200]
+    return f", но разовую загрузку включить не удалось: {detail}"
 
 
 def _legacy_summary(image: str | None) -> list[dict]:
@@ -581,15 +614,7 @@ def media(host: str, username: str, password: str, op: str, url: str | None = No
         _LEGACY_MEDIA[host] = {"image": image, "smb": smb}
         message = "Команда Mount по SMB отправлена. Проверьте Refresh Status в BMC"
         if boot_once:
-            if not shutil.which("ipmitool"):
-                message += ", но разовую загрузку включить не удалось: ipmitool не установлен"
-            else:
-                rc, _, err = _ipmitool(host, username, password, ["chassis", "bootdev", "cdrom"], timeout)
-                if rc == 0:
-                    message += ", разовая загрузка с CD включена (перезагрузите сервер)"
-                else:
-                    detail = (err.strip().splitlines() or ["ошибка"])[-1][:200]
-                    message += f", но разовую загрузку включить не удалось: {detail}"
+            message += _boot_cd_ipmi(host, username, password, timeout)
         return {"message": message, "media": _legacy_summary(image)}
 
     if op == "eject":

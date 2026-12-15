@@ -256,6 +256,8 @@ class LegacyHTTP(BaseHTTPRequestHandler):
 
 
 class CGILegacyHTTP(LegacyHTTP):
+    op_cgi = False
+
     def do_POST(self):
         n = int(self.headers.get("Content-Length") or 0)
         raw = self.rfile.read(n).decode()
@@ -276,9 +278,13 @@ class CGILegacyHTTP(LegacyHTTP):
                 return
             return self._send(200, "<html>login_alert</html>")
         if self.path == "/cgi/virtual_media_share_img.cgi":
+            if self.op_cgi:
+                return self._send(404)
             if "SID=sid9" not in cookie:
                 return self._send(200, "<html>login_alert</html>")
             return self._send(200, "<html>OK</html>")
+        if self.path == "/cgi/op.cgi" and self.op_cgi:
+            return self._send(200, "OK")
         if self.path in ("/cgi/uisopin.cgi", "/cgi/logout.cgi"):
             return self._send(200, "<html>OK</html>")
         self._send(404, "not found")
@@ -329,6 +335,30 @@ class LegacyAPITest(unittest.TestCase):
         with self.assertRaises(supermicro.AuthFailed):
             supermicro.probe(host, "ADMIN", "bad", timeout=3)
 
+    def test_x11_cdrom_requests(self):
+        class X11(CGILegacyHTTP):
+            op_cgi = True
+
+        host = self._serve(X11)
+        smb = {"host": "10.0.14.16", "share": "iso", "name": "AlmaLinux-10-latest-x86_64-boot.iso"}
+        supermicro.mount(host, "ADMIN", "pw", smb, timeout=3)
+        supermicro.eject(host, "ADMIN", "pw", timeout=3)
+        calls = [(headers, form) for path, headers, form in LegacyHTTP.calls if path == "/cgi/op.cgi"]
+        self.assertEqual(calls[0][1], {"op": "config_iso", "host": "10.0.14.16",
+                                       "path": r"\iso\AlmaLinux-10-latest-x86_64-boot.iso",
+                                       "user": "", "pwd": "", "_": ""})
+        self.assertEqual(calls[0][0]["Content-Length"], "93")
+        self.assertEqual(calls[1][1], {"op": "mount_iso", "_": ""})
+        self.assertEqual(calls[-1][1], {"op": "umount_iso", "_": ""})
+        self.assertEqual(calls[-1][0]["Content-Length"], "16")
+        for headers, _ in calls:
+            self.assertEqual(headers["Referer"], f"http://{host}/cgi/url_redirect.cgi?url_name=vm_cdrom")
+            self.assertEqual(headers["Cookie"], "mainpage=vmedia; subpage=vm_cdrom; SID=sid9; langSetFlag=0; language=English")
+            self.assertEqual(headers["X-Requested-With"], "XMLHttpRequest")
+            self.assertEqual(headers["X-Prototype-Version"], "1.5.0")
+            self.assertEqual(headers["Content-Type"], "application/x-www-form-urlencoded; charset=UTF-8")
+        self.assertNotIn("/cgi/virtual_media_share_img.cgi", [c[0] for c in LegacyHTTP.calls])
+
     def test_unsupported(self):
         # сервер отвечает 404 на все пути
         class NotFound(BaseHTTPRequestHandler):
@@ -345,11 +375,15 @@ class LegacyAPITest(unittest.TestCase):
         smb = {"host": "10.0.14.16", "share": "iso", "name": "os.iso"}
         login = (200, ["SID=example; path=/"], 'self.location="../cgi/url_redirect.cgi?url_name=mainmenu";')
         ok = (200, [], "OK")
+        missing = (404, [], "")
         for replies, expected in [
-            ([(404, [], "")], "Save.*virtual_media_share_img.cgi.*404"),
-            ([ok, (200, [], "Mount failed")], "Mount.*uisopin.cgi"),
-            ([ok, (200, [], '<script>top.location="../";</script>')], "Mount.*uisopin.cgi"),
-            ([(200, [], '<form action="/cgi/login.cgi">')], "Save.*virtual_media_share_img.cgi"),
+            ([missing, missing], "Save.*virtual_media_share_img.cgi.*404"),
+            ([missing, ok, (200, [], "Mount failed")], "Mount.*uisopin.cgi"),
+            ([missing, ok, (200, [], '<script>top.location="../";</script>')], "Mount.*uisopin.cgi"),
+            ([missing, (200, [], '<form action="/cgi/login.cgi">')], "Save.*virtual_media_share_img.cgi"),
+            ([(200, [], '<form action="/cgi/login.cgi">')], "Save.*config_iso"),
+            ([ok, (200, [], "Mount failed")], "Mount.*mount_iso"),
+            ([ok, missing], "Mount.*mount_iso.*404"),
         ]:
             with self.subTest(expected=expected), \
                     mock.patch.object(bmc, "_media", side_effect=bmc.Unavailable("нет CD")), \
@@ -450,15 +484,48 @@ class SupermicroRedfishTest(unittest.TestCase):
         supermicro._request.assert_not_called()
         self.assertNotIn(self.cfg, [r.args[2] for r in bmc._rf_call.call_args_list])
 
-    def test_license_and_missing_save_give_manual_share(self):
-        def no_license(host, method, path, *args):
-            if path == self.cfg:
-                raise bmc.Unavailable("HTTP 403: have no license to access the resource")
-            return self.call(host, method, path, *args)
+    def no_license(self, host, method, path, *args):
+        if path == self.cfg:
+            raise bmc.Unavailable("HTTP 403: have no license to access the resource")
+        return self.call(host, method, path, *args)
 
-        bmc._rf_call.side_effect = no_license
+    def test_x11_web_mount_verified_by_vm1(self):
+        bmc._rf_call.side_effect = self.no_license
+        ops = []
+
+        def request(host, path, data=None, **kwargs):
+            if path == "/rpc/WEBSES/create.asp":
+                return 404, [], ""
+            if path == "/cgi/login.cgi":
+                return 200, ["SID=example; path=/"], "mainmenu"
+            if path == "/cgi/op.cgi":
+                ops.append(data["op"])
+                if data["op"] == "mount_iso" and self.attach:
+                    self.tree[self.vm]["Members"] = [{"@odata.id": self.vm + "/CD1"}]
+                    self.tree[self.vm + "/CD1"] = {"Id": "CD1", "Inserted": True, "Image": "10.0.14.16/iso/os.iso"}
+                elif data["op"] == "umount_iso":
+                    self.tree[self.vm]["Members"] = []
+            return 200, [], ""
+
+        supermicro._request.side_effect = request
+        mounted = bmc.media("test", "user", "pw", "insert", smb=self.smb)
+        self.assertEqual(mounted["media"][0]["id"], "CD1")
+        self.assertTrue(mounted["media"][0]["inserted"])
+        self.assertFalse(bmc.media("test", "user", "pw", "eject")["media"][0]["inserted"])
+        self.assertEqual(ops, ["config_iso", "mount_iso", "umount_iso"])
+        self.attach = False
+        with mock.patch.object(bmc, "_ipmitool") as ipmi:
+            failed = bmc.media("test", "user", "pw", "insert", smb=self.smb, boot_once=True)
+            self.assertIn("не подтвердил", failed["error"])
+            ipmi.assert_not_called()
+        self.assertEqual(ops.count("mount_iso"), 2)
+        self.assertFalse(self.writes)
+        self.assertNotIn("test", bmc._LEGACY_MEDIA)
+
+    def test_license_and_missing_save_give_manual_share(self):
+        bmc._rf_call.side_effect = self.no_license
         supermicro._request.side_effect = [(404, [], ""), (200, ["SID=example; path=/"], "mainmenu"),
-                                            (404, [], ""), (200, [], "")]
+                                            (404, [], ""), (404, [], ""), (200, [], "")]
         r = bmc.media("test", "user", "pw", "insert", smb=self.smb, boot_once=True)
         self.assertIn("лицензи", r["error"])
         self.assertIn("Save /cgi/virtual_media_share_img.cgi: HTTP 404", r["error"])

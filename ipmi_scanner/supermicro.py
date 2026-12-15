@@ -1,8 +1,9 @@
 """Подключение виртуального CD/DVD на старых BMC Supermicro (ATEN/Winbond) через их веб-API.
 
 Redfish на таких платах либо отсутствует, либо не отдаёт VirtualMedia. Старый веб-интерфейс
-умеет монтировать ISO только с SMB-шары (Share Host / Path to Image). Здесь два варианта API:
+умеет монтировать ISO только с SMB-шары (Share Host / Path to Image). Варианты API:
 - /rpc/WEBSES/create.asp + /rpc/setvmdrive.asp + /rpc/unsetvmdrive.asp (X8 и часть X9/X10);
+- /cgi/login.cgi + /cgi/op.cgi (X11SSH-F, страница vm_cdrom);
 - /cgi/login.cgi + /cgi/virtual_media_share_img.cgi + /cgi/uisopin.cgi (другая прошивка ATEN).
 """
 from __future__ import annotations
@@ -47,12 +48,18 @@ def _request(host: str, path: str, data: dict[str, str] | None = None, *,
     # старые CGI ATEN бывают чувствительны к заголовкам браузера (Referer/Origin/UA)
     req.add_header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
                                 "(KHTML, like Gecko) Chrome/120.0 Safari/537.36")
-    req.add_header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+    if path == "/cgi/op.cgi":
+        req.add_header("Accept", "text/javascript, text/html, application/xml, text/xml, */*")
+        req.add_header("X-Requested-With", "XMLHttpRequest")
+        req.add_header("X-Prototype-Version", "1.5.0")
+    else:
+        req.add_header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
     req.add_header("Accept-Language", "en-US,en;q=0.9")
     req.add_header("Origin", f"{sch}://{host}")
     req.add_header("Referer", referer or f"{sch}://{host}/")
     if body is not None:
-        req.add_header("Content-Type", "application/x-www-form-urlencoded")
+        charset = "; charset=UTF-8" if path == "/cgi/op.cgi" else ""
+        req.add_header("Content-Type", "application/x-www-form-urlencoded" + charset)
     if cookie:
         req.add_header("Cookie", cookie)
     try:
@@ -166,10 +173,6 @@ def _cgi_cookie(sid: str) -> str:
     return f"SID={sid}; langSetFlag=0; language=English"
 
 
-def _cgi_referer(host: str, scheme: str = SCHEME) -> str:
-    return f"{scheme}://{host}/cgi/url_redirect.cgi?url_name=man_ikvm"
-
-
 def _cgi_logout(host: str, sid: str, timeout: float, scheme: str = SCHEME) -> None:
     try:
         _request(host, "/cgi/logout.cgi", cookie=_cgi_cookie(sid), timeout=min(timeout, 5), scheme=scheme)
@@ -177,34 +180,56 @@ def _cgi_logout(host: str, sid: str, timeout: float, scheme: str = SCHEME) -> No
         pass
 
 
+def _cgi_post(host: str, sid: str, stage: str, path: str, data: dict, timeout: float, scheme: str,
+              *, optional: bool = False) -> str | None:
+    cookie = _cgi_cookie(sid)
+    page = "man_ikvm"
+    context = f"Вход выполнен, {stage} {path}"
+    if path == "/cgi/op.cgi":
+        page = "vm_cdrom"
+        cookie = "mainpage=vmedia; subpage=vm_cdrom; " + cookie
+        context += f" ({data['op']})"
+    try:
+        code, _, body = _request(host, path, data, cookie=cookie, timeout=timeout, scheme=scheme,
+                                 referer=f"{scheme}://{host}/cgi/url_redirect.cgi?url_name={page}")
+    except LegacyError as e:
+        raise LegacyError(f"{context}: {e}") from None
+    if optional and code == 404:
+        return None
+    if code != 200:
+        raise LegacyError(f"{context}: HTTP {code}")
+    low = body.lower()
+    if ("login_alert" in low or "login.cgi" in low or re.search(r"""type\s*=\s*['"]?password""", low)
+            or re.search(r"""location(?:\.href)?\s*=\s*['"](?:(?:\.\./|/)?(?:index\.html?)?|[^'"]*login[^'"]*)['"]""", low)):
+        raise LegacyError(f"{context}: BMC вернул страницу входа (HTTP 200)")
+    if re.search(r'\bfail(?:ed|ure)?\b|\binvalid\b|can\s*not mount|\berror\b(?!["\s]*[:=]\s*(?:0|false|null)\b)'
+                 r'|"success"\s*:\s*false', low):
+        raise LegacyError(f"{context}: BMC сообщил об ошибке (HTTP 200)")
+    return body
+
+
 def _cgi_apply(host: str, sid: str, form: dict, action: str, timeout: float, scheme: str) -> None:
-    for stage, path, data in [("Save", "/cgi/virtual_media_share_img.cgi", form),
-                              (action, "/cgi/uisopin.cgi", {})]:
-        context = f"Вход выполнен, {stage} {path}"
-        try:
-            code, _, body = _request(host, path, data, cookie=_cgi_cookie(sid),
-                                     referer=_cgi_referer(host, scheme), timeout=timeout, scheme=scheme)
-        except LegacyError as e:
-            raise LegacyError(f"{context}: {e}") from None
-        if code != 200:
-            raise LegacyError(f"{context}: HTTP {code}")
-        low = body.lower()
-        if ("login_alert" in low or "login.cgi" in low or re.search(r"""type\s*=\s*['"]?password""", low)
-                or re.search(r"""location(?:\.href)?\s*=\s*['"](?:(?:\.\./|/)?(?:index\.html?)?|[^'"]*login[^'"]*)['"]""", low)):
-            raise LegacyError(f"{context}: BMC вернул страницу входа (HTTP 200)")
-        if re.search(r'\bfail(?:ed|ure)?\b|\binvalid\b|can\s*not mount|\berror\b(?!["\s]*[:=]\s*(?:0|false|null)\b)'
-                     r'|"success"\s*:\s*false', low):
-            raise LegacyError(f"{context}: BMC сообщил об ошибке (HTTP 200)")
+    _cgi_post(host, sid, "Save", "/cgi/virtual_media_share_img.cgi", form, timeout, scheme)
+    _cgi_post(host, sid, action, "/cgi/uisopin.cgi", {}, timeout, scheme)
 
 
 def _cgi_mount(host: str, sid: str, smb: dict, timeout: float, scheme: str = SCHEME) -> None:
     path = f"\\{smb['share']}\\{smb['name']}"
     form = {"host": smb["host"], "path": path, "user": "", "pwd": "", "_": ""}
-    _cgi_apply(host, sid, form, "Mount", timeout, scheme)
+    saved = _cgi_post(host, sid, "Save", "/cgi/op.cgi", {"op": "config_iso", **form},
+                      timeout, scheme, optional=True)
+    if saved is None:
+        _cgi_apply(host, sid, form, "Mount", timeout, scheme)
+        return
+    _cgi_post(host, sid, "Mount", "/cgi/op.cgi", {"op": "mount_iso", "_": ""}, timeout, scheme)
 
 
 def _cgi_eject(host: str, sid: str, timeout: float, scheme: str = SCHEME) -> None:
-    # В старом CGI-интерфейсе отдельного документа нет: очищаем параметры шары и применяем.
+    result = _cgi_post(host, sid, "UnMount", "/cgi/op.cgi", {"op": "umount_iso", "_": ""},
+                       timeout, scheme, optional=True)
+    if result is not None:
+        return
+    # Только старый CGI без op.cgi очищает настройки шары.
     form = {"host": "", "path": "", "user": "", "pwd": "", "_": ""}
     _cgi_apply(host, sid, form, "UnMount", timeout, scheme)
 

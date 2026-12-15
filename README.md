@@ -71,8 +71,10 @@ Dell iDRAC 9, Lenovo XCC, новые Supermicro и др.). BMC сама скач
 0 — выключить). Для [Supermicro Redfish 1.0](https://www.supermicro.com/en/support/faqs/faq.php?faq=32432)
 сервис задаёт SMB-сервер и путь через `VM1/CfgCD`, выполняет `IsoConfig.Mount` и проверяет,
 появился ли CD в `VM1`. Пустой список до подключения — нормальное состояние.
-Если `CfgCD` недоступен, сервис пробует веб-API BMC. В этом случае проверьте подключение
-кнопкой **Refresh Status** в BMC. В журнале `docker compose logs --since=5m` строка
+Если `CfgCD` требует лицензию, сервис пробует штатную страницу **CD-ROM Image**
+(`/cgi/op.cgi` на X11) и проверяет результат через `VM1`. Если панель показывает
+«статус не подтверждён», нажмите **Refresh Status** в BMC.
+В журнале `docker compose logs --since=5m` строка
 `SMB: … открыл …` показывает, что клиент открыл файл на сервере библиотеки.
 
 Для ручной проверки укажите в BMC **Share Host** — IP сервера библиотеки, **Path to Image** —
