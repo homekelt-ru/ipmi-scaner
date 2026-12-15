@@ -261,6 +261,7 @@
       <button id="isoInsert">Подключить</button>
       <button class="ghost" id="isoEject">Отключить</button>
       <button class="ghost" id="isoStatus">Статус</button>
+      <button class="ghost" id="isoBootOnce" title="Задать загрузку с уже подключённого CD-ROM на следующий запуск через IPMI">Разовая загрузка с CD-ROM</button>
     </div>
   </div>
 
@@ -594,6 +595,7 @@ async function mediaCall(body) {
 }
 $("#isoStatus").onclick = () => mediaCall({ action: "status" });
 $("#isoEject").onclick = () => mediaCall({ action: "eject" });
+$("#isoBootOnce").onclick = () => mediaCall({ action: "boot_cd" });
 $("#isoInsert").onclick = () => {
   const file = $("#isoFile").value, url = $("#isoUrl").value.trim();
   if (!file && !url) { $("#vmStatus").innerHTML = '<div class="bad">Выберите образ или укажите URL</div>'; return; }

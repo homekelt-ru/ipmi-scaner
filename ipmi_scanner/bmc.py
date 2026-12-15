@@ -506,6 +506,7 @@ def _media(host: str, username: str, password: str, op: str, url: str | None,
         cfg_path = "/redfish/v1/Managers/1/VM1/CfgCD"
     message = ""
     web_action = None
+    smb_status = None
     if cfg_path:
         # На X11 список VM1 доступен и без лицензии на настройку CfgCD.
         cfg = {}
@@ -547,17 +548,12 @@ def _media(host: str, username: str, password: str, op: str, url: str | None,
                 _LEGACY_MEDIA.pop(host, None)
             else:
                 reading = _smb_reading(host, cached)
-                media = _legacy_summary(cached["image"])
-                media[0].update(verified=reading, inserted=reading)
+                smb_status = _legacy_summary(cached["image"])
+                smb_status[0].update(verified=reading, inserted=reading)
                 if reading:
                     message = "BMC читает выбранный образ по SMB"
-                    if op == "insert" and boot_once:
-                        message += _boot_cd_ipmi(host, username, password, timeout)
                 else:
                     message = "Команда Mount отправлена. Проверьте Refresh Status в BMC"
-                    if op == "insert" and boot_once:
-                        message += ". Разовая загрузка не задана"
-                return {"message": message, "media": media}
     elif op != "status" and cd is None:
         found = ", ".join(
             f"{d.get('Name') or d.get('Id') or '?'} [{', '.join(_media_types(d)) or 'тип не указан'}]"
@@ -586,8 +582,9 @@ def _media(host: str, username: str, password: str, op: str, url: str | None,
         else:
             send("PATCH", cd["_path"], {"Image": None})
         message = "Образ отключён"
+    # X11 может впервые обратиться к ISO только при загрузке сервера.
     if op == "insert" and boot_once and web_action:
-        message += _boot_cd_ipmi(host, username, password, timeout)
+        message += ". " + _boot_cd_ipmi(host, username, password, timeout)[1]
     elif op == "insert" and boot_once:
         try:
             sysd = _first_member(get, _link(root, "Systems") or "/redfish/v1/Systems")
@@ -598,17 +595,21 @@ def _media(host: str, username: str, password: str, op: str, url: str | None,
             message += f", но разовую загрузку включить не удалось: {e}"
     if op != "status" and not cfg_path:
         items = load(get(vm_path))
-    return {"message": message, "media": [_vm_summary(d) for d in items]}
+    return {"message": message, "media": smb_status or [_vm_summary(d) for d in items]}
 
 
-def _boot_cd_ipmi(host: str, username: str, password: str, timeout: float) -> str:
+def _boot_cd_ipmi(host: str, username: str, password: str, timeout: float) -> tuple[bool, str]:
+    """Выставляет CD-ROM только на следующий старт, без перезагрузки и флага persistent."""
     if not shutil.which("ipmitool"):
-        return ", но разовую загрузку включить не удалось: ipmitool не установлен"
-    rc, _, err = _ipmitool(host, username, password, ["chassis", "bootdev", "cdrom"], timeout)
+        return False, "Не удалось задать загрузку с CD-ROM: ipmitool не установлен"
+    try:
+        rc, _, err = _ipmitool(host, username, password, ["chassis", "bootdev", "cdrom"], timeout)
+    except OSError as e:
+        return False, f"Не удалось запустить ipmitool: {e}"
     if rc == 0:
-        return ", разовая загрузка с CD включена (перезагрузите сервер)"
+        return True, "Разовая загрузка с CD-ROM задана через IPMI на следующий запуск"
     detail = (err.strip().splitlines() or ["ошибка"])[-1][:200]
-    return f", но разовую загрузку включить не удалось: {detail}"
+    return False, f"Не удалось задать разовую загрузку с CD-ROM: {detail}"
 
 
 def _legacy_summary(image: str | None) -> list[dict]:
@@ -618,10 +619,13 @@ def _legacy_summary(image: str | None) -> list[dict]:
 
 def media(host: str, username: str, password: str, op: str, url: str | None = None,
           boot_once: bool = False, timeout: float = 20.0, smb: dict | None = None) -> dict:
-    """op: status | insert | eject. Возвращает {"media": [...], "message"} либо {"error"}.
+    """op: status | insert | eject | boot_cd. Возвращает {"media": [...], "message"} либо {"error"}.
 
     smb — параметры SMB-шары для старых Supermicro (host, share, name).
     """
+    if op == "boot_cd":
+        ok, message = _boot_cd_ipmi(host, username, password, timeout)
+        return {"message": message, "media": []} if ok else {"error": message}
     rf_res, rf_err = None, ""
     try:
         res = _media(host, username, password, op, url, boot_once, timeout, smb)
@@ -661,7 +665,7 @@ def media(host: str, username: str, password: str, op: str, url: str | None = No
         _LEGACY_MEDIA[host] = {"image": image, "smb": smb}
         message = "Команда Mount по SMB отправлена. Проверьте Refresh Status в BMC"
         if boot_once:
-            message += _boot_cd_ipmi(host, username, password, timeout)
+            message += ". " + _boot_cd_ipmi(host, username, password, timeout)[1]
         return {"message": message, "media": _legacy_summary(image)}
 
     if op == "eject":

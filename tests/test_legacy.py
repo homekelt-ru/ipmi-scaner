@@ -520,18 +520,39 @@ class SupermicroRedfishTest(unittest.TestCase):
         bmc._rf_call.side_effect = self.no_license
         self.addCleanup(bmc._LEGACY_MEDIA.pop, "test", None)
         with mock.patch.object(supermicro, "mount") as mount, mock.patch.object(supermicro, "eject") as eject, \
-                mock.patch.object(bmc, "_boot_cd_ipmi") as boot:
+                mock.patch("shutil.which", return_value="/usr/bin/ipmitool"), \
+                mock.patch.object(bmc, "_ipmitool", return_value=(0, "", "")) as boot:
             result = bmc.media("test", "user", "pw", "insert", smb=self.smb, boot_once=True)
             self.assertNotIn("error", result)
             self.assertFalse(result["media"][0]["verified"])
             self.assertIn("os.iso", result["media"][0]["image"])
+            self.assertIn("разовая загрузка", result["message"].lower())
             mount.assert_called_once()
-            boot.assert_not_called()
             status = bmc.media("test", "user", "pw", "status")
             self.assertFalse(status["media"][0]["verified"])
             self.assertNotIn("error", bmc.media("test", "user", "pw", "eject"))
             eject.assert_called_once()
+            boot.assert_called_once_with("test", "user", "pw", ["chassis", "bootdev", "cdrom"], 20.0)
             self.assertNotIn("test", bmc._LEGACY_MEDIA)
+
+    def test_boot_cd_without_remount(self):
+        with mock.patch("shutil.which", return_value="/usr/bin/ipmitool"), \
+                mock.patch.object(bmc, "_ipmitool", return_value=(0, "", "")) as ipmi:
+            result = bmc.media("test", "user", "pw", "boot_cd", timeout=5)
+            self.assertIn("разовая загрузка", result["message"].lower())
+            ipmi.assert_called_once_with("test", "user", "pw", ["chassis", "bootdev", "cdrom"], 5)
+            ipmi.return_value = (1, "", "timeout")
+            self.assertIn("timeout", bmc.media("test", "user", "pw", "boot_cd")["error"])
+            bmc._rf_call.assert_not_called()
+            supermicro._request.assert_not_called()
+
+    def test_web_mount_error_skips_boot(self):
+        bmc._rf_call.side_effect = self.no_license
+        with mock.patch.object(supermicro, "mount", side_effect=supermicro.LegacyError("Mount failed")), \
+                mock.patch.object(bmc, "_boot_cd_ipmi") as boot:
+            result = bmc.media("test", "user", "pw", "insert", smb=self.smb, boot_once=True)
+            self.assertIn("Mount failed", result["error"])
+            boot.assert_not_called()
 
     def test_web_eject_always_sent_even_after_restart(self):
         bmc._rf_call.side_effect = self.no_license
@@ -570,7 +591,7 @@ class SupermicroRedfishTest(unittest.TestCase):
                     self.assertFalse(smbserver.is_reading("127.0.0.1", "os.iso", since=bmc.time.monotonic()))
 
                 with mock.patch.object(smbserver, "_server", srv), mock.patch.object(supermicro, "mount", mount), \
-                        mock.patch.object(bmc, "_boot_cd_ipmi", return_value="") as boot:
+                        mock.patch.object(bmc, "_boot_cd_ipmi", return_value=(True, "OK")) as boot:
                     result = bmc.media("127.0.0.1", "user", "pw", "insert", smb=self.smb, boot_once=True)
                     self.assertNotIn("error", result)
                     self.assertTrue(result["media"][0]["inserted"])

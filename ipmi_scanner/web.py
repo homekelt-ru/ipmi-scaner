@@ -166,8 +166,8 @@ def make_handler(cfg: Config, storage: Storage, service: ScanService):
             if not storage.host_exists(ip):
                 self._json({"ok": False, "message": "Хост не найден"}, 404)
                 return
-            if op not in ("status", "insert", "eject"):
-                self._json({"ok": False, "message": "action: status | insert | eject"}, 400)
+            if op not in ("status", "insert", "eject", "boot_cd"):
+                self._json({"ok": False, "message": "action: status | insert | eject | boot_cd"}, 400)
                 return
             url, name = None, None
             if op == "insert":
