@@ -41,15 +41,20 @@ def _request(host: str, path: str, data: dict[str, str] | None = None, *,
     body = None
     if data is not None:
         body = urllib.parse.urlencode(data).encode()
-    url = f"{scheme or SCHEME}://{host}{path}"
+    sch = scheme or SCHEME
+    url = f"{sch}://{host}{path}"
     req = urllib.request.Request(url, data=body, method=method or ("POST" if body is not None else "GET"))
-    req.add_header("User-Agent", "Mozilla/5.0 (ipmi-scanner)")
+    # старые CGI ATEN бывают чувствительны к заголовкам браузера (Referer/Origin/UA)
+    req.add_header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                                "(KHTML, like Gecko) Chrome/120.0 Safari/537.36")
+    req.add_header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+    req.add_header("Accept-Language", "en-US,en;q=0.9")
+    req.add_header("Origin", f"{sch}://{host}")
+    req.add_header("Referer", referer or f"{sch}://{host}/")
     if body is not None:
         req.add_header("Content-Type", "application/x-www-form-urlencoded")
     if cookie:
         req.add_header("Cookie", cookie)
-    if referer:
-        req.add_header("Referer", referer)
     try:
         with urllib.request.urlopen(req, timeout=timeout, context=_CTX) as r:
             raw = r.read(1024 * 1024)
@@ -77,7 +82,7 @@ def _rpc_login(host: str, user: str, password: str, timeout: float, scheme: str 
                              {"WEBVAR_USERNAME": user, "WEBVAR_PASSWORD": password}, timeout=timeout,
                              scheme=scheme)
     if code == 404 or ("HAPI_STATUS" not in body and "WEBVAR_JSONVAR_WEB_SESSION" not in body):
-        raise Unsupported()
+        raise Unsupported(f"rpc /rpc/WEBSES/create.asp: HTTP {code}")
     tok = _COOKIE_RE.search(body)
     if code == 200 and tok and _hapi(body) in (0, None):
         return tok.group(1)
@@ -139,9 +144,11 @@ def _rpc_eject(host: str, token: str, timeout: float, scheme: str = SCHEME) -> N
 
 def _cgi_login(host: str, user: str, password: str, timeout: float, scheme: str = SCHEME) -> str:
     code, cookies, body = _request(host, "/cgi/login.cgi", {"name": user, "pwd": password},
-                                   timeout=timeout, scheme=scheme)
+                                   timeout=timeout, scheme=scheme,
+                                   cookie="langSetFlag=0; language=English",
+                                   referer=f"{scheme}://{host}/")
     if code == 404:
-        raise Unsupported()
+        raise Unsupported(f"cgi /cgi/login.cgi: HTTP 404")
     sid = ""
     for c in cookies:
         m = re.search(r"(?:^|\s|,)\s*SID=([^;,\s]*)", c)
@@ -150,7 +157,9 @@ def _cgi_login(host: str, user: str, password: str, timeout: float, scheme: str 
     if code != 200 or not sid or "login_alert" in body:
         if code == 200 and not sid and ("login" in body.lower() or "password" in body.lower()):
             raise AuthFailed()
-        raise AuthFailed() if code in (200, 401, 403) else Unsupported()
+        if code in (200, 401, 403):
+            raise AuthFailed()
+        raise Unsupported(f"cgi /cgi/login.cgi: HTTP {code}")
     return sid
 
 
@@ -214,28 +223,32 @@ def _login(host: str, user: str, password: str, timeout: float) -> tuple[str, st
     """Возвращает (вариант, токен/SID, схема). Пробует HTTPS, затем HTTP."""
     schemes = [SCHEME] if SCHEME != "https" else ["https", "http"]
     last: Exception | None = None
+    why: list[str] = []
     for scheme in schemes:
         try:
             return "rpc", _rpc_login(host, user, password, timeout, scheme=scheme), scheme
-        except Unsupported:
-            pass
+        except Unsupported as e:
+            why.append(f"{scheme} {e}")
         except AuthFailed:
             raise
         except LegacyError as e:
             last = e
+            why.append(f"{scheme} {e}")
             continue
         try:
             return "cgi", _cgi_login(host, user, password, timeout, scheme=scheme), scheme
-        except Unsupported:
+        except Unsupported as e:
+            why.append(f"{scheme} {e}")
             continue
         except AuthFailed:
             raise
         except LegacyError as e:
             last = e
+            why.append(f"{scheme} {e}")
             continue
-    if isinstance(last, LegacyError):
+    if isinstance(last, LegacyError) and not any("HTTP" in x for x in why):
         raise last
-    raise Unsupported()
+    raise Unsupported("; ".join(why))
 
 
 def mount(host: str, user: str, password: str, smb: dict, timeout: float = 20.0) -> None:

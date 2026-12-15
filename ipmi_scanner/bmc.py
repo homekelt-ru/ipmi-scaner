@@ -469,11 +469,11 @@ def media(host: str, username: str, password: str, op: str, url: str | None = No
                  host, rf_err, smb.get("unc"))
         try:
             supermicro.mount(host, username, password, smb, timeout=timeout)
-        except supermicro.Unsupported:
-            log.warning("Виртуальный CD %s: старый веб-API Supermicro не найден", host)
+        except supermicro.Unsupported as e:
+            log.warning("Виртуальный CD %s: старый веб-API Supermicro не найден: %s", host, e)
             return rf_res if rf_res is not None else {
                 "error": (rf_err or "у BMC нет виртуального CD/DVD")
-                         + "; старый веб-API Supermicro не найден (проверены /rpc/ и /cgi/login.cgi)"}
+                         + f"; старый веб-API Supermicro не найден ({e})"}
         except supermicro.AuthFailed:
             return {"error": "Неверный логин или пароль (веб-интерфейс BMC)"}
         except supermicro.LegacyError as e:
