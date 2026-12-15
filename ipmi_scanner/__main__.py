@@ -73,8 +73,9 @@ def cmd_serve(args, cfg) -> int:
     storage = Storage(cfg.database)
     service = ScanService(cfg, storage)
     if cfg.iso.dir:
-        from . import isoserver
+        from . import isoserver, smbserver
         isoserver.start(cfg.iso)
+        smbserver.start(cfg.iso)
     threading.Thread(target=service.scheduler_loop, daemon=True).start()
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     try:

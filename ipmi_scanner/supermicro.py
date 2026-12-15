@@ -1,0 +1,248 @@
+"""Подключение виртуального CD/DVD на старых BMC Supermicro (ATEN/Winbond) через их веб-API.
+
+Redfish на таких платах либо отсутствует, либо не отдаёт VirtualMedia. Старый веб-интерфейс
+умеет монтировать ISO только с SMB-шары (Share Host / Path to Image). Здесь два варианта API:
+- /rpc/WEBSES/create.asp + /rpc/setvmdrive.asp + /rpc/unsetvmdrive.asp (X8 и часть X9/X10);
+- /cgi/login.cgi + /cgi/virtual_media_share_img.cgi + /cgi/uisopin.cgi (другая прошивка ATEN).
+"""
+from __future__ import annotations
+
+import re
+import ssl
+import urllib.error
+import urllib.parse
+import urllib.request
+
+SCHEME = "https"
+
+_CTX = ssl.create_default_context()
+_CTX.check_hostname = False
+_CTX.verify_mode = ssl.CERT_NONE
+
+_HAPI_RE = re.compile(r"HAPI_STATUS\s*:\s*(\d+)", re.I)
+_COOKIE_RE = re.compile(r"'SESSION_COOKIE'\s*:\s*'([^']+)'", re.I)
+
+
+class Unsupported(Exception):
+    """У BMC нет старого веб-API Supermicro."""
+
+
+class AuthFailed(Exception):
+    """Неверный логин или пароль веб-интерфейса BMC."""
+
+
+class LegacyError(Exception):
+    """Вебо-API ответил ошибкой."""
+
+
+def _request(host: str, path: str, data: dict[str, str] | None = None, *,
+             cookie: str | None = None, referer: str | None = None, timeout: float = 20.0,
+             method: str | None = None) -> tuple[int, list[str], str]:
+    body = None
+    if data is not None:
+        body = urllib.parse.urlencode(data).encode()
+    req = urllib.request.Request(f"{SCHEME}://{host}{path}", data=body, method=method or ("POST" if body is not None else "GET"))
+    req.add_header("User-Agent", "Mozilla/5.0 (ipmi-scanner)")
+    if body is not None:
+        req.add_header("Content-Type", "application/x-www-form-urlencoded")
+    if cookie:
+        req.add_header("Cookie", cookie)
+    if referer:
+        req.add_header("Referer", referer)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout, context=_CTX) as r:
+            raw = r.read(1024 * 1024)
+            code = r.status
+            headers = r.headers
+    except urllib.error.HTTPError as e:
+        raw = e.read(256 * 1024)
+        code = e.code
+        headers = e.headers
+    except Exception as e:
+        raise LegacyError(str(e) or type(e).__name__) from None
+    cookies = (headers.get_all("Set-Cookie") or []) if headers is not None else []
+    return code, cookies, raw.decode("utf-8", "ignore")
+
+
+def _hapi(body: str) -> int | None:
+    m = _HAPI_RE.search(body)
+    return int(m.group(1)) if m else None
+
+
+# ---------------------------------------------------------------- /rpc/* (старый ATEN)
+
+def _rpc_login(host: str, user: str, password: str, timeout: float) -> str:
+    code, _, body = _request(host, "/rpc/WEBSES/create.asp",
+                             {"WEBVAR_USERNAME": user, "WEBVAR_PASSWORD": password}, timeout=timeout)
+    if code == 404 or ("HAPI_STATUS" not in body and "WEBVAR_JSONVAR_WEB_SESSION" not in body):
+        raise Unsupported()
+    tok = _COOKIE_RE.search(body)
+    if code == 200 and tok and _hapi(body) in (0, None):
+        return tok.group(1)
+    raise AuthFailed()
+
+
+def _rpc_post(host: str, path: str, token: str, data: dict[str, str], timeout: float) -> tuple[int, str]:
+    code, _, body = _request(host, path, data, cookie=f"SessionCookie={token}", timeout=timeout)
+    if code == 404:
+        raise Unsupported()
+    return code, body
+
+
+def _rpc_logout(host: str, token: str, timeout: float) -> None:
+    try:
+        _request(host, "/rpc/WEBSES/logout.asp", {}, cookie=f"SessionCookie={token}", timeout=min(timeout, 5))
+    except Exception:
+        pass
+
+
+def _rpc_mount(host: str, token: str, smb: dict, timeout: float) -> None:
+    host_smb, share, name = smb["host"], smb["share"], smb["name"]
+    base = {"VMDrive": "1", "ImageType": "1", "ShareHost": host_smb, "ShareName": share,
+            "Username": "", "Password": ""}
+    variants = [
+        {**base, "PathToImage": "/" + name},
+        {**base, "PathToImage": "\\" + name},
+        {**base, "PathToImage": name},
+        {k: v for k, v in base.items() if k != "ShareName"} | {"PathToImage": f"\\{share}\\{name}"},
+        {**base, "VMDrive": "2", "PathToImage": "/" + name},
+    ]
+    last = ""
+    for i, form in enumerate(variants):
+        try:
+            code, body = _rpc_post(host, "/rpc/setvmdrive.asp", token, form, timeout)
+        except Unsupported:
+            raise
+        if code == 200 and _hapi(body) in (0, None):
+            return
+        last = f"HTTP {code}" + (f", HAPI_STATUS={_hapi(body)}" if _hapi(body) is not None else "")
+        # если прошивка приняла запрос, но ответила иначе — не перебираем дальше при явной ошибке входа
+        if _hapi(body) == 2 or "login" in body.lower():
+            break
+    raise LegacyError(f"setvmdrive.asp: не удалось подключить образ ({last or 'нет ответа'})")
+
+
+def _rpc_eject(host: str, token: str, timeout: float) -> None:
+    code, body = _rpc_post(host, "/rpc/unsetvmdrive.asp", token, {"Type": "1"}, timeout)
+    if code != 200:
+        raise LegacyError(f"unsetvmdrive.asp: HTTP {code}")
+    h = _hapi(body)
+    if h not in (0, None):
+        raise LegacyError(f"unsetvmdrive.asp: HAPI_STATUS={h}")
+
+
+# ---------------------------------------------------------------- /cgi/* (ATEN lighttpd)
+
+def _cgi_login(host: str, user: str, password: str, timeout: float) -> str:
+    code, cookies, body = _request(host, "/cgi/login.cgi", {"name": user, "pwd": password}, timeout=timeout)
+    if code == 404:
+        raise Unsupported()
+    sid = ""
+    for c in cookies:
+        m = re.search(r"(?:^|\s|,)\s*SID=([^;,\s]*)", c)
+        if m and m.group(1):
+            sid = m.group(1)
+    if code != 200 or not sid or "login_alert" in body:
+        if code == 200 and not sid and ("login" in body.lower() or "password" in body.lower()):
+            raise AuthFailed()
+        raise AuthFailed() if code in (200, 401, 403) else Unsupported()
+    return sid
+
+
+def _cgi_cookie(sid: str) -> str:
+    return f"SID={sid}; langSetFlag=0; language=English"
+
+
+def _cgi_referer(host: str) -> str:
+    return f"{SCHEME}://{host}/cgi/url_redirect.cgi?url_name=man_ikvm"
+
+
+def _cgi_logout(host: str, sid: str, timeout: float) -> None:
+    try:
+        _request(host, "/cgi/logout.cgi", cookie=_cgi_cookie(sid), timeout=min(timeout, 5))
+    except Exception:
+        pass
+
+
+def _cgi_mount(host: str, sid: str, smb: dict, timeout: float) -> None:
+    path = f"\\{smb['share']}\\{smb['name']}"
+    form = {"host": smb["host"], "path": path, "user": "", "pwd": "", "_": ""}
+    code, _, body = _request(host, "/cgi/virtual_media_share_img.cgi", form,
+                             cookie=_cgi_cookie(sid), referer=_cgi_referer(host), timeout=timeout)
+    if code == 404:
+        raise Unsupported()
+    if code != 200 or "login_alert" in body:
+        raise LegacyError(f"virtual_media_share_img.cgi: HTTP {code}")
+    low = body.lower()
+    if any(x in low for x in ("mount fail", "failed", "invalid", "cannot mount", "can not mount", "error occurred")):
+        txt = re.sub(r"<[^>]+>", " ", body)
+        txt = " ".join(txt.split())[:200]
+        raise LegacyError(f"virtual_media_share_img.cgi: {txt or 'ошибка'}")
+    code, _, body = _request(host, "/cgi/uisopin.cgi", {},
+                             cookie=_cgi_cookie(sid), referer=_cgi_referer(host), timeout=timeout)
+    if code != 200 or "login_alert" in body:
+        raise LegacyError(f"uisopin.cgi: HTTP {code}")
+
+
+def _cgi_eject(host: str, sid: str, timeout: float) -> None:
+    # В старом CGI-интерфейсе отдельного документа нет: очищаем параметры шары и применяем.
+    form = {"host": "", "path": "", "user": "", "pwd": "", "_": ""}
+    code, _, body = _request(host, "/cgi/virtual_media_share_img.cgi", form,
+                             cookie=_cgi_cookie(sid), referer=_cgi_referer(host), timeout=timeout)
+    if code == 404:
+        raise Unsupported()
+    if code != 200 or "login_alert" in body:
+        raise LegacyError(f"virtual_media_share_img.cgi: HTTP {code}")
+    code, _, body = _request(host, "/cgi/uisopin.cgi", {},
+                             cookie=_cgi_cookie(sid), referer=_cgi_referer(host), timeout=timeout)
+    if code != 200:
+        raise LegacyError(f"uisopin.cgi: HTTP {code}")
+
+
+# ---------------------------------------------------------------- вход для обоих вариантов
+
+def _login(host: str, user: str, password: str, timeout: float) -> tuple[str, str]:
+    """Возвращает (вариант, токен/SID)."""
+    try:
+        return "rpc", _rpc_login(host, user, password, timeout)
+    except Unsupported:
+        pass
+    return "cgi", _cgi_login(host, user, password, timeout)
+
+
+def mount(host: str, user: str, password: str, smb: dict, timeout: float = 20.0) -> None:
+    variant, token = _login(host, user, password, timeout)
+    if variant == "rpc":
+        try:
+            _rpc_mount(host, token, smb, timeout)
+        finally:
+            _rpc_logout(host, token, timeout)
+    else:
+        try:
+            _cgi_mount(host, token, smb, timeout)
+        finally:
+            _cgi_logout(host, token, timeout)
+
+
+def eject(host: str, user: str, password: str, timeout: float = 20.0) -> None:
+    variant, token = _login(host, user, password, timeout)
+    if variant == "rpc":
+        try:
+            _rpc_eject(host, token, timeout)
+        finally:
+            _rpc_logout(host, token, timeout)
+    else:
+        try:
+            _cgi_eject(host, token, timeout)
+        finally:
+            _cgi_logout(host, token, timeout)
+
+
+def probe(host: str, user: str, password: str, timeout: float = 20.0) -> bool:
+    """Есть ли у BMC старый веб-API Supermicro; сессия сразу закрывается."""
+    variant, token = _login(host, user, password, timeout)
+    if variant == "rpc":
+        _rpc_logout(host, token, timeout)
+    else:
+        _cgi_logout(host, token, timeout)
+    return True

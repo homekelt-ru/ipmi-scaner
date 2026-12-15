@@ -9,6 +9,7 @@ services:
     # host-сеть: сканер видит сети хоста напрямую и получает MAC-адреса из ARP.
     # Порт панели в этом режиме — IPMI_WEB_PORT на интерфейсе IPMI_WEB_LISTEN хоста.
     network_mode: host
+    # SMB-шара для старых Supermicro слушает порт 445 (в образе python получает CAP_NET_BIND_SERVICE)
     env_file: .env
     volumes:
       - ipmi-data:/data

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import socket
 import threading
 import time
@@ -9,7 +10,7 @@ import urllib.parse
 
 from concurrent.futures import ThreadPoolExecutor
 
-from . import autoinstall, bmc, scanner
+from . import autoinstall, bmc, scanner, smbserver
 from .tunnel import TunnelManager
 from .config import Config
 from .storage import Storage
@@ -60,12 +61,42 @@ class ScanService:
         host = self.cfg.iso.host or _local_ip_for(ip or "8.8.8.8")
         return f"http://{host}:{self.cfg.iso.port}/{urllib.parse.quote(name)}"
 
-    def media(self, ip: str, op: str, url: str | None, boot_once: bool) -> dict:
+    def _smb_for(self, ip: str, url: str | None, file: str | None = None) -> dict | None:
+        """Параметры SMB-шары для старого Supermicro, если образ есть в локальной библиотеке."""
+        if not self.cfg.iso.dir or not url:
+            return None
+        host = self.cfg.iso.host or _local_ip_for(ip)
+        name = file
+        if not name:
+            p = urllib.parse.urlparse(url)
+            try:
+                port = p.port
+            except ValueError:
+                port = None
+            base = os.path.basename(urllib.parse.unquote(p.path))
+            if p.scheme == "http" and p.hostname == host and port == self.cfg.iso.port and base:
+                name = base
+        if not name or "/" in name or "\\" in name or name.startswith("."):
+            return None
+        try:
+            exists = os.path.isfile(os.path.join(self.cfg.iso.dir, name))
+        except OSError:
+            exists = False
+        if not exists:
+            return None
+        smb = smbserver.smb_path(host, name)
+        smb["ready"] = smbserver.is_running()
+        if not smb["ready"]:
+            smb["error"] = smbserver.start_error() or "SMB-сервер не запущен"
+        return smb
+
+    def media(self, ip: str, op: str, url: str | None, boot_once: bool, file: str | None = None) -> dict:
         creds = self.creds_for(ip)
         if not creds:
             return {"error": "Не заданы логин и пароль"}
         log.info("Виртуальный носитель %s: %s %s", ip, op, url or "")
-        return bmc.media(ip, creds[0], creds[1], op, url, boot_once, timeout=self.cfg.bmc.timeout)
+        smb = self._smb_for(ip, url, file) if op == "insert" else None
+        return bmc.media(ip, creds[0], creds[1], op, url, boot_once, timeout=self.cfg.bmc.timeout, smb=smb)
 
     def autoinstall(self, ip: str, image: str, params: dict) -> dict:
         """Собирает образ автоустановки из boot.iso, подключает его к BMC и включает разовую загрузку с CD."""
@@ -81,7 +112,7 @@ class ScanService:
                 name = autoinstall.make_image(self.cfg.iso.dir, image, ip, params, self.cfg.iso.alma_repo)
             except autoinstall.BuildError as e:
                 return {"error": f"Сборка образа: {e}"}
-            res = self.media(ip, "insert", self.iso_url(ip, name), True)
+            res = self.media(ip, "insert", self.iso_url(ip, name), True, file=name)
             if "error" in res:
                 autoinstall.cleanup(self.cfg.iso.dir, ip=ip)
                 return res

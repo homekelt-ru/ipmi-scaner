@@ -17,7 +17,10 @@ import time
 import urllib.error
 import urllib.request
 
+from . import supermicro
+
 SCHEME = "https"  # в тестах подменяется на http
+_LEGACY_MEDIA: dict[str, dict] = {}  # host -> последняя подключённая SMB-шара (для status)
 MAX_SENSORS = 300
 
 _CTX = ssl.create_default_context()
@@ -301,15 +304,59 @@ def collect(host: str, username: str, password: str, timeout: float = 15.0) -> d
 
 # ---------------------------------------------------------------- виртуальные носители
 
+def _media_types(d: dict) -> list[str]:
+    """MediaTypes в виде списка строк: у части BMC это строка «CD/DVD» или один элемент."""
+    raw = d.get("MediaTypes")
+    if isinstance(raw, str):
+        raw = [raw]
+    if not isinstance(raw, list):
+        return []
+    out = []
+    for x in raw:
+        if isinstance(x, str):
+            for part in re.split(r"[\s/,;]+", x):
+                if part:
+                    out.append(part)
+    return out
+
+
+def _is_optical(d: dict) -> bool:
+    types = [t.upper() for t in _media_types(d)]
+    if any(("CD" in t or "DVD" in t or "ISO" in t or "OPTICAL" in t) for t in types):
+        return True
+    # MediaTypes может быть пустым (например iBMC: Id «CD», MediaTypes []) — смотрим Id/Name
+    label = f"{d.get('Id') or ''} {d.get('Name') or ''}".upper()
+    return any(k in label for k in ("CD", "DVD", "ISO", "OPTICAL"))
+
+
+def _find_cd(items: list[dict]) -> dict | None:
+    """Находит виртуальный CD/DVD: по MediaTypes, затем по Id/Name, затем единственный не-флоппи носитель."""
+    cd = next((d for d in items if _is_optical(d)), None)
+    if cd is not None:
+        return cd
+    others = []
+    for d in items:
+        label = f"{d.get('Id') or ''} {d.get('Name') or ''} {_media_types(d)}".upper()
+        if any(k in label for k in ("FLOPPY", "USB", "HDD", "DISK")):
+            continue
+        if "#VirtualMedia.InsertMedia" in (d.get("Actions") or {}) or not _media_types(d):
+            others.append(d)
+    return others[0] if len(others) == 1 else None
+
+
 def _vm_summary(d: dict) -> dict:
+    types = _media_types(d)
+    if not types and _is_optical(d):
+        types = ["CD"]
     return {
-        "id": d.get("Id"), "name": d.get("Name"), "types": d.get("MediaTypes") or [],
+        "id": d.get("Id"), "name": d.get("Name"), "types": types,
         "inserted": bool(d.get("Inserted")) or bool(d.get("Image")), "image": d.get("Image"),
     }
 
 
 def _media(host: str, username: str, password: str, op: str, url: str | None,
            boot_once: bool, timeout: float) -> dict:
+    """Redfish VirtualMedia (стандартный путь)."""
     auth = "Basic " + base64.b64encode(f"{username}:{password}".encode()).decode()
     get = lambda p: _rf_call(host, "GET", p, auth, timeout)  # noqa: E731
     send = lambda m, p, b: _rf_call(host, m, p, auth, timeout, b)  # noqa: E731
@@ -317,13 +364,19 @@ def _media(host: str, username: str, password: str, op: str, url: str | None,
     root = get("/redfish/v1/")
     mgr = _first_member(get, _link(root, "Managers") or "/redfish/v1/Managers")
     vm_path = _link(mgr, "VirtualMedia")
+    if not vm_path:  # некоторые BMC выставляют ссылку на VirtualMedia у системы, а не у менеджера
+        try:
+            sysd = _first_member(get, _link(root, "Systems") or "/redfish/v1/Systems")
+            vm_path = _link(sysd, "VirtualMedia")
+        except Unavailable:
+            vm_path = None
     if not vm_path:
         raise Unavailable("этот BMC не поддерживает виртуальные носители через Redfish")
 
     def load() -> list[dict]:
         items = []
         for m in get(vm_path).get("Members") or []:
-            path = m.get("@odata.id") if isinstance(m, dict) else None
+            path = m.get("@odata.id") if isinstance(m, dict) else (m if isinstance(m, str) else None)
             if path:
                 d = get(path)
                 d["_path"] = path
@@ -331,9 +384,12 @@ def _media(host: str, username: str, password: str, op: str, url: str | None,
         return items
 
     items = load()
-    cd = next((d for d in items if {"CD", "DVD"} & set(d.get("MediaTypes") or [])), None)
+    cd = _find_cd(items)
     if op != "status" and cd is None:
-        raise Unavailable("у BMC нет виртуального CD/DVD")
+        found = ", ".join(
+            f"{d.get('Name') or d.get('Id') or '?'} [{', '.join(_media_types(d)) or 'тип не указан'}]"
+            for d in items) or "коллекция VirtualMedia пуста"
+        raise Unavailable(f"у BMC нет виртуального CD/DVD (найдено: {found})")
     message = ""
     if op == "insert":
         if cd.get("Inserted") or cd.get("Image"):  # уже подключён другой образ — iLO отвечает 400, пока не отключить
@@ -371,14 +427,88 @@ def _media(host: str, username: str, password: str, op: str, url: str | None,
     return {"message": message, "media": [_vm_summary(d) for d in items]}
 
 
+def _legacy_summary(image: str | None) -> list[dict]:
+    return [{"id": "CD", "name": "Virtual CD/DVD (SMB)", "types": ["CD", "DVD"],
+             "inserted": bool(image), "image": image}]
+
+
 def media(host: str, username: str, password: str, op: str, url: str | None = None,
-          boot_once: bool = False, timeout: float = 20.0) -> dict:
-    """op: status | insert | eject. Возвращает {"media": [...], "message"} либо {"error"}."""
+          boot_once: bool = False, timeout: float = 20.0, smb: dict | None = None) -> dict:
+    """op: status | insert | eject. Возвращает {"media": [...], "message"} либо {"error"}.
+
+    smb — параметры SMB-шары для старых Supermicro (host, share, name): у них нет Redfish
+    VirtualMedia, и образ подключается через старый веб-API BMC.
+    """
+    rf_res, rf_err = None, ""
     try:
-        return _media(host, username, password, op, url, boot_once, timeout)
+        res = _media(host, username, password, op, url, boot_once, timeout)
+        has_cd = any({"CD", "DVD"} & set(m.get("types") or []) for m in res.get("media") or [])
+        if op != "status" or has_cd:
+            return res
+        rf_res = res  # status без CD — возможно, это старый Supermicro с SMB
     except AuthError:
         return {"error": "Неверный логин или пароль"}
     except Unavailable as e:
-        return {"error": str(e)}
+        rf_err = str(e)
     except Exception as e:
-        return {"error": f"{type(e).__name__}: {e}"}
+        rf_err = f"{type(e).__name__}: {e}"
+
+    if op == "insert":
+        if not (smb and smb.get("host") and smb.get("share") and smb.get("name")):
+            return rf_res if rf_res is not None else {"error": rf_err or "у BMC нет виртуального CD/DVD"}
+        if smb.get("ready") is False:
+            return {"error": "Для старого Supermicro нужен SMB-сервер (порт 445), но он не запущен: "
+                             + str(smb.get("error") or "нет доступа к порту")}
+        try:
+            supermicro.mount(host, username, password, smb, timeout=timeout)
+        except supermicro.Unsupported:
+            return rf_res if rf_res is not None else {"error": rf_err or "у BMC нет виртуального CD/DVD"}
+        except supermicro.AuthFailed:
+            return {"error": "Неверный логин или пароль (веб-интерфейс BMC)"}
+        except supermicro.LegacyError as e:
+            return {"error": f"Supermicro SMB: {e}"}
+        except Exception as e:
+            return {"error": f"Supermicro SMB: {type(e).__name__}: {e}"}
+        image = url or smb["unc"]
+        _LEGACY_MEDIA[host] = {"image": image, "smb": smb}
+        message = "Образ подключён по SMB (Supermicro)"
+        if boot_once:
+            if not shutil.which("ipmitool"):
+                message += ", но разовую загрузку включить не удалось: ipmitool не установлен"
+            else:
+                rc, _, err = _ipmitool(host, username, password, ["chassis", "bootdev", "cdrom"], timeout)
+                if rc == 0:
+                    message += ", разовая загрузка с CD включена (перезагрузите сервер)"
+                else:
+                    detail = (err.strip().splitlines() or ["ошибка"])[-1][:200]
+                    message += f", но разовую загрузку включить не удалось: {detail}"
+        return {"message": message, "media": _legacy_summary(image)}
+
+    if op == "eject":
+        try:
+            supermicro.eject(host, username, password, timeout=timeout)
+        except supermicro.Unsupported:
+            return rf_res if rf_res is not None else {"error": rf_err or "у BMC нет виртуального CD/DVD"}
+        except supermicro.AuthFailed:
+            return {"error": "Неверный логин или пароль (веб-интерфейс BMC)"}
+        except supermicro.LegacyError as e:
+            return {"error": f"Supermicro SMB: {e}"}
+        except Exception as e:
+            return {"error": f"Supermicro SMB: {type(e).__name__}: {e}"}
+        _LEGACY_MEDIA.pop(host, None)
+        return {"message": "Образ отключён (Supermicro SMB)", "media": _legacy_summary(None)}
+
+    # status
+    st = _LEGACY_MEDIA.get(host)
+    if st is not None:
+        return {"message": "", "media": _legacy_summary(st.get("image"))}
+    try:
+        if supermicro.probe(host, username, password, timeout):
+            return {"message": "", "media": _legacy_summary(None)}
+    except supermicro.AuthFailed:
+        return {"error": "Неверный логин или пароль (веб-интерфейс BMC)"}
+    except supermicro.LegacyError as e:
+        rf_err = rf_err or str(e)
+    except Exception:
+        pass
+    return rf_res if rf_res is not None else {"error": rf_err or "у BMC нет виртуального CD/DVD"}

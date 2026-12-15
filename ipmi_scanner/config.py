@@ -35,12 +35,13 @@ class BmcConfig:
 
 @dataclass
 class IsoConfig:
-    # библиотека образов; BMC скачивает их с этого сервиса по HTTP. Пусто — выключено
+    # библиотека образов; BMC скачивает их с этого сервиса по HTTP (а старые Supermicro — по SMB). Пусто — выключено
     dir: str = ""
     port: int = 8624
     listen: str = "0.0.0.0"
     max_gb: float = 20.0  # лимит размера одного загружаемого образа
     host: str = ""  # адрес сервиса, который увидит BMC; пусто — определить автоматически
+    smb_port: int = 445  # SMB1-шара для старых Supermicro (только SMB); 0 — выключить
     # репозиторий AlmaLinux для автоустановки (boot.iso ставит пакеты по сети)
     alma_repo: str = "https://repo.almalinux.org/almalinux/10"
 
@@ -84,6 +85,7 @@ _ENV = {
     "IPMI_ISO_PORT": ("iso", "port", int),
     "IPMI_ISO_LISTEN": ("iso", "listen", str),
     "IPMI_ISO_HOST": ("iso", "host", str),
+    "IPMI_ISO_SMB_PORT": ("iso", "smb_port", int),
     "IPMI_ISO_MAX_GB": ("iso", "max_gb", float),
     "IPMI_ALMA_REPO": ("iso", "alma_repo", str),
     "IPMI_TUNNEL_PORT_MIN": ("tunnel", "port_min", int),

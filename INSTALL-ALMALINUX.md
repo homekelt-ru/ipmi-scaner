@@ -105,6 +105,8 @@ BMC скачивает образы с сервиса по HTTP, поэтому 
 
 ```bash
 firewall-cmd --permanent --add-rich-rule='rule family="ipv4" source address="<сеть BMC, напр. 10.10.0.0/24>" port port="8624" protocol="tcp" accept'
+# старые Supermicro монтируют ISO только по SMB — открываем и 445-й порт для сети BMC
+firewall-cmd --permanent --add-rich-rule='rule family="ipv4" source address="<сеть BMC, напр. 10.10.0.0/24>" port port="445" protocol="tcp" accept'
 firewall-cmd --reload
 ```
 
