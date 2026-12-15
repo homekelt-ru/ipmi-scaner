@@ -20,7 +20,16 @@ from .service import ScanService
 from .storage import Storage
 
 log = logging.getLogger(__name__)
-INDEX_HTML = (Path(__file__).parent / "static" / "index.html").read_bytes()
+STATIC_DIR = Path(__file__).parent / "static"
+INDEX_HTML = (STATIC_DIR / "index.html").read_bytes()
+_STATIC_MIME = {
+    ".html": "text/html; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".js": "text/javascript; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".ico": "image/x-icon",
+    ".png": "image/png",
+}
 
 
 def make_handler(cfg: Config, storage: Storage, service: ScanService):
@@ -271,6 +280,20 @@ def make_handler(cfg: Config, storage: Storage, service: ScanService):
             path = urlparse(self.path).path
             if path in ("/", "/index.html"):
                 self._send(200, INDEX_HTML, "text/html; charset=utf-8")
+            elif path.startswith("/static/"):
+                name = path[len("/static/"):]
+                try:
+                    f = (STATIC_DIR / name).resolve()
+                except (OSError, ValueError):
+                    f = None
+                if not name or not f or not f.is_relative_to(STATIC_DIR.resolve()) or not f.is_file():
+                    self._json({"error": "not found"}, 404)
+                else:
+                    ctype = _STATIC_MIME.get(f.suffix.lower())
+                    if not ctype:
+                        self._json({"error": "not found"}, 404)
+                    else:
+                        self._send(200, f.read_bytes(), ctype)
             elif path == "/api/hosts":
                 self._json(storage.hosts())
             elif path == "/api/scans":

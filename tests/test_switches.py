@@ -332,6 +332,25 @@ class WebSwitchesTest(unittest.TestCase):
         c.close()
         return r.status, (json.loads(data) if data else {})
 
+    def test_static_assets_served(self):
+        c = self.http.HTTPConnection("127.0.0.1", self.srv.server_port, timeout=10)
+        c.request("GET", "/")
+        r = c.getresponse()
+        html = r.read().decode()
+        self.assertEqual(r.status, 200)
+        self.assertIn("/static/app.css", html)
+        self.assertIn("/static/app.js", html)
+        for path, ctype in (("/static/app.css", "text/css"), ("/static/app.js", "text/javascript")):
+            c.request("GET", path)
+            r = c.getresponse()
+            body = r.read()
+            self.assertEqual(r.status, 200, path)
+            self.assertTrue(r.getheader("Content-Type", "").startswith(ctype))
+            self.assertTrue(body)
+        c.request("GET", "/static/../web.py")
+        self.assertEqual(c.getresponse().status, 404)
+        c.close()
+
     def test_hostnet_and_switches_api(self):
         st, r = self.call("POST", "/api/hostnet", {"ip": "10.0.0.10", "host_ip": "192.168.1.10",
                                                     "host_mask": "24", "host_gw": "192.168.1.1",
