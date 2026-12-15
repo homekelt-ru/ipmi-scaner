@@ -576,7 +576,9 @@ $("#isoEject").onclick = () => mediaCall({ action: "eject" });
 $("#isoInsert").onclick = () => {
   const file = $("#isoFile").value, url = $("#isoUrl").value.trim();
   if (!file && !url) { $("#vmStatus").innerHTML = '<div class="bad">Выберите образ или укажите URL</div>'; return; }
-  mediaCall({ action: "insert", file: url ? null : file, url: url || null, boot_once: $("#isoBoot").checked });
+  const f = dlgFiles.find(x => x.name === file);
+  const fromLib = !!(f && url === f.url);
+  mediaCall({ action: "insert", file: fromLib || !url ? file : null, url: fromLib ? null : (url || null), boot_once: $("#isoBoot").checked });
 };
 $("#dlgGo").onclick = async () => {
   if (!(await saveCreds())) return;

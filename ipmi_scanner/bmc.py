@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 import os
 import re
 import shutil
@@ -21,6 +22,7 @@ from . import supermicro
 
 SCHEME = "https"  # в тестах подменяется на http
 _LEGACY_MEDIA: dict[str, dict] = {}  # host -> последняя подключённая SMB-шара (для status)
+log = logging.getLogger(__name__)
 MAX_SENSORS = 300
 
 _CTX = ssl.create_default_context()
@@ -455,17 +457,27 @@ def media(host: str, username: str, password: str, op: str, url: str | None = No
 
     if op == "insert":
         if not (smb and smb.get("host") and smb.get("share") and smb.get("name")):
-            return rf_res if rf_res is not None else {"error": rf_err or "у BMC нет виртуального CD/DVD"}
+            log.warning("Виртуальный CD %s: Redfish не дал CD (%s), SMB-параметры не переданы", host, rf_err)
+            if rf_res is not None:
+                return rf_res
+            return {"error": (rf_err or "у BMC нет виртуального CD/DVD")
+                             + "; образ для SMB должен быть выбран из локальной библиотеки"}
         if smb.get("ready") is False:
             return {"error": "Для старого Supermicro нужен SMB-сервер (порт 445), но он не запущен: "
                              + str(smb.get("error") or "нет доступа к порту")}
+        log.info("Виртуальный CD %s: Redfish не дал CD (%s), пробую SMB-API Supermicro: %s",
+                 host, rf_err, smb.get("unc"))
         try:
             supermicro.mount(host, username, password, smb, timeout=timeout)
         except supermicro.Unsupported:
-            return rf_res if rf_res is not None else {"error": rf_err or "у BMC нет виртуального CD/DVD"}
+            log.warning("Виртуальный CD %s: старый веб-API Supermicro не найден", host)
+            return rf_res if rf_res is not None else {
+                "error": (rf_err or "у BMC нет виртуального CD/DVD")
+                         + "; старый веб-API Supermicro не найден (проверены /rpc/ и /cgi/login.cgi)"}
         except supermicro.AuthFailed:
             return {"error": "Неверный логин или пароль (веб-интерфейс BMC)"}
         except supermicro.LegacyError as e:
+            log.warning("Виртуальный CD %s: ошибка веб-API Supermicro: %s", host, e)
             return {"error": f"Supermicro SMB: {e}"}
         except Exception as e:
             return {"error": f"Supermicro SMB: {type(e).__name__}: {e}"}

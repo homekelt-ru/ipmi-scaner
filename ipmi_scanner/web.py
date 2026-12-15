@@ -169,7 +169,7 @@ def make_handler(cfg: Config, storage: Storage, service: ScanService):
             if op not in ("status", "insert", "eject"):
                 self._json({"ok": False, "message": "action: status | insert | eject"}, 400)
                 return
-            url = None
+            url, name = None, None
             if op == "insert":
                 name, raw = body.get("file"), body.get("url")
                 if name:
@@ -183,7 +183,7 @@ def make_handler(cfg: Config, storage: Storage, service: ScanService):
                 else:
                     self._json({"ok": False, "message": "Укажите файл из библиотеки или URL образа (http/https)"}, 400)
                     return
-            res = service.media(ip, op, url, bool(body.get("boot_once")))
+            res = service.media(ip, op, url, bool(body.get("boot_once")), file=name)
             if op == "eject" and "error" not in res and cfg.iso.dir:
                 autoinstall.cleanup(cfg.iso.dir, ip=ip)  # собранный образ с хешем пароля больше не нужен
             ok = "error" not in res
