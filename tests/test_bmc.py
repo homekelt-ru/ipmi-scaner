@@ -231,9 +231,18 @@ class PowerTest(unittest.TestCase):
         self.rf = rf.start()
         self.addCleanup(rf.stop)
 
-    def test_environment_metrics_zero_skips_ipmi(self, run, which):
+    def test_zero_reading_is_not_power(self, run, which):
         self.tree["/redfish/v1/Chassis/1"] = {"EnvironmentMetrics": {"@odata.id": "/metrics"}}
         self.tree["/metrics"] = {"PowerWatts": {"Reading": 0}}
+        run.return_value = (1, "", "timeout")
+        info = bmc.collect("test", USER, PWD)
+        self.assertIsNone(info["power_watts"])
+        self.assertIsNone(info["power_source"])
+        self.assertEqual(run.call_count, 1)  # один запасной запрос DCMI, без SDR
+
+    def test_zero_reading_kept_when_powered_off(self, run, which):
+        self.tree["/redfish/v1/Systems/1"] = {**TREE["/redfish/v1/Systems/1"], "PowerState": "Off"}
+        self.tree["/redfish/v1/Chassis/1/Power"] = {"PowerControl": [{"PowerConsumedWatts": 0}]}
         info = bmc.collect("test", USER, PWD)
         self.assertEqual((info["power_watts"], info["power_source"]), (0, "Redfish"))
         run.assert_not_called()

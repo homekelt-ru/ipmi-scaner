@@ -148,6 +148,13 @@ def _watts(value) -> int | float | None:
     return int(n) if n.is_integer() else n
 
 
+def _plausible_power(info: dict) -> None:
+    """0 Вт при включённом сервере — отсутствие измерения, а не реальное потребление."""
+    if info.get("power_watts") == 0 and info.get("system", {}).get("power_state") != "Off":
+        info["power_watts"] = None
+        info["power_source"] = None
+
+
 def _redfish_power(get, chassis: dict) -> int | float | None:
     path = _link(chassis, "Power")
     if path:
@@ -367,19 +374,23 @@ def collect(host: str, username: str, password: str, timeout: float = 15.0) -> d
     except Exception as e:  # некорректный ответ BMC и т.п.
         rf_err = f"{type(e).__name__}: {e}"
     else:
+        _plausible_power(info)
         if info["power_watts"] is None and shutil.which("ipmitool"):
             info["power_watts"], info["power_source"] = _ipmi_power(host, username, password, timeout)
+            _plausible_power(info)
         return info
     if not shutil.which("ipmitool"):
         return {"error": f"Redfish недоступен ({rf_err}), ipmitool не установлен"}
     try:
-        return collect_ipmitool(host, username, password, timeout)
+        info = collect_ipmitool(host, username, password, timeout)
     except AuthError:
         return {"error": "Неверный логин или пароль (IPMI)"}
     except Unavailable as e:
         return {"error": f"Redfish: {rf_err}; IPMI: {e}"}
     except Exception as e:
         return {"error": f"Redfish: {rf_err}; IPMI: {type(e).__name__}: {e}"}
+    _plausible_power(info)
+    return info
 
 
 # ---------------------------------------------------------------- виртуальные носители

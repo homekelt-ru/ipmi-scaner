@@ -427,7 +427,7 @@ function renderDlg() {
       ["Имя хоста", s.hostname], ["Питание", s.power_state], ["Состояние", s.health], ["Прошивка BMC", b.firmware], ["BIOS", s.bios_version],
       ["Процессоры", s.cpu_model ? (s.cpu_count ? s.cpu_count + " × " : "") + shortCpu(s.cpu_model) : null],
       ["Ядра / потоки", s.cpu_cores ? s.cpu_cores + (s.cpu_threads ? " / " + s.cpu_threads : "") : null], ["Память", s.memory_gib ? fmtGiB(s.memory_gib) : null],
-      ["Потребление", i.power_watts != null ? `${i.power_watts} Вт${i.power_source ? " · " + i.power_source : ""}` : "Нет данных"]]
+      ["Потребление", i.power_watts != null ? `${i.power_watts} Вт${i.power_source ? " · " + i.power_source : ""}` : "Нет данных (BMC не измеряет)"]]
       .filter(r => r[1] != null && r[1] !== "");
     html += '<table class="kv">' + rows.map(r => `<tr><td>${esc(r[0])}</td><td>${esc(r[1])}</td></tr>`).join("") + "</table>";
     if (i.sensors && i.sensors.length) html += '<div class="muted" style="margin-bottom:4px">Датчики</div><div class="sensors">' +
