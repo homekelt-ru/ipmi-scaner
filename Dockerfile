@@ -12,7 +12,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     IPMI_ISO_PORT=8624
 
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ipmitool xorriso mtools libcap2-bin \
+ && apt-get install -y --no-install-recommends ipmitool snmp xorriso mtools libcap2-bin \
  && rm -rf /var/lib/apt/lists/* \
  && setcap cap_net_bind_service=+ep "$(readlink -f "$(command -v python3)")" \
  && useradd --system --uid 10623 --home-dir /app --shell /usr/sbin/nologin scanner \

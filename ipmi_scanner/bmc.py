@@ -234,6 +234,40 @@ def collect_redfish(host: str, username: str, password: str, timeout: float, get
     }
 
 
+def host_nics(host: str, username: str, password: str, timeout: float, get=None) -> list[dict]:
+    """MAC-адреса сетевых карт хоста из Redfish Systems/*/EthernetInterfaces (не BMC-порт)."""
+    auth = "Basic " + base64.b64encode(f"{username}:{password}".encode()).decode()
+    get = get or (lambda p: _rf_get(host, p, auth, timeout))
+    root = get("/redfish/v1/")
+    systems_path = _link(root, "Systems") or "/redfish/v1/Systems"
+    out: list[dict] = []
+    seen: set[str] = set()
+    for sm in (get(systems_path).get("Members") or [])[:4]:
+        sp = sm.get("@odata.id") if isinstance(sm, dict) else None
+        if not sp:
+            continue
+        system = _best_effort(lambda p=sp: get(p))
+        hn = system.get("HostName") or ""
+        eth_path = _link(system, "EthernetInterfaces")
+        if not eth_path:
+            continue
+        try:
+            members = (get(eth_path).get("Members") or [])[:32]
+        except Unavailable:
+            continue
+        for em in members:
+            ep = em.get("@odata.id") if isinstance(em, dict) else None
+            if not ep:
+                continue
+            e = _best_effort(lambda p=ep: get(p))
+            mac = str(e.get("PermanentMACAddress") or e.get("MACAddress") or "").strip().lower()
+            if not re.fullmatch(r"([0-9a-f]{2}:){5}[0-9a-f]{2}", mac) or mac in seen:
+                continue
+            seen.add(mac)
+            out.append({"mac": mac, "hostname": hn, "name": e.get("Name") or e.get("Id") or ""})
+    return out
+
+
 # ---------------------------------------------------------------- ipmitool
 
 _AUTH_MARKERS = ("rakp", "invalid user name", "unauthorized name", "password invalid", "authentication")

@@ -32,6 +32,33 @@ password = ""
 timeout = 15.0
 max_parallel = 8
 
+[switches]
+# Опрос коммутаторов (Cisco, SNR, MikroTik и др.) по SNMP. 0 — только вручную кнопкой в панели.
+interval_minutes = 0
+timeout = 2.0
+retries = 1
+max_parallel = 8
+# Учётные данные SNMP по умолчанию для коммутаторов без собственных (задаются в панели).
+snmp_version = "2c"
+community = "public"
+username = ""
+auth_proto = "SHA"
+auth_pass = ""
+priv_proto = "AES"
+priv_pass = ""
+# Порт, на котором видно столько MAC-адресов и больше, считается магистралью (не edge-портом сервера).
+uplink_macs = 8
+# Определять MAC хостовых NIC серверов по ARP (своя L2-сеть) и Redfish Systems/*/EthernetInterfaces.
+resolve_hosts = true
+
+[clickhouse]
+# Необязательно: история счётчиков портов в ClickHouse через HTTP (например http://127.0.0.1:8123).
+# Пусто — счётчики хранятся только в SQLite (последние значения + 30 дней истории).
+url = ""
+database = "default"
+table = "port_counters"
+timeout = 5.0
+
 [iso]
 # Каталог с образами .iso/.img; BMC скачивает их с сервиса по HTTP. Пусто — выключено.
 dir = ""

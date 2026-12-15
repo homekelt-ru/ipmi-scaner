@@ -198,6 +198,33 @@
     </div>
   </section>
 
+  <section class="panel" id="swPanel">
+    <div class="libhead">
+      <b>Коммутаторы</b>
+      <span><button class="ghost sm" id="swPollAll">Опросить все</button></span>
+    </div>
+    <div id="swMsg" class="muted" style="min-height:1.4em;font-size:13px"></div>
+    <details style="margin-bottom:10px"><summary class="muted" style="cursor:pointer;margin-bottom:8px">Добавить коммутатор (Cisco, SNR, MikroTik и др. — по SNMP)</summary>
+      <div class="grid">
+        <label class="f"><span>IP-адрес</span><input id="swIp" type="text" placeholder="192.168.1.2" autocomplete="off" spellcheck="false"></label>
+        <label class="f"><span>Название</span><input id="swName" type="text" placeholder="коммутатор 1 этаж" autocomplete="off"></label>
+        <label class="f"><span>Версия SNMP</span><select id="swVer"><option value="2c">2c</option><option value="3">3</option></select></label>
+        <label class="f"><span>Community (v2c)</span><input id="swComm" type="text" placeholder="public" autocomplete="off" spellcheck="false"></label>
+        <label class="f"><span>SNMPv3 пользователь</span><input id="swUser" type="text" autocomplete="off" spellcheck="false"></label>
+        <label class="f"><span>SNMPv3 auth-протокол</span><select id="swAuthProto"><option>MD5</option><option selected>SHA</option><option>SHA-256</option><option>SHA-512</option></select></label>
+        <label class="f"><span>SNMPv3 priv-протокол</span><select id="swPrivProto"><option>DES</option><option selected>AES</option><option>AES-256</option></select></label>
+        <label class="f"><span>SNMPv3 auth-пароль</span><input id="swAuthPass" type="password" autocomplete="new-password"></label>
+        <label class="f"><span>SNMPv3 priv-пароль</span><input id="swPrivPass" type="password" autocomplete="new-password"></label>
+      </div>
+      <div class="dlg-actions" style="margin-top:10px"><button id="swAdd">Добавить</button></div>
+      <div class="muted" style="font-size:12px">Для SNMPv3 нужен пакет net-snmp (в Docker-образе уже есть). Пароли не отдаются через API.</div>
+    </details>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Коммутатор</th><th>Модель / ПО</th><th>Порты</th><th>MAC</th><th>Опрос</th><th></th></tr></thead>
+      <tbody id="swRows"><tr><td colspan="6" class="muted">Коммутаторов пока нет.</td></tr></tbody>
+    </table></div>
+  </section>
+
   <section class="panel" id="isoPanel" hidden>
     <div class="libhead">
       <b>Библиотека образов (ISO)</b>
@@ -246,6 +273,21 @@
       <div id="tunMsg" class="muted" style="font-size:13px"></div>
     </fieldset>
     <div id="dlgInfo"></div>
+    <fieldset id="hnBox"><legend>Сеть сервера (host IPv4)</legend>
+      <div class="muted" style="font-size:13px;margin-bottom:8px">Назначается вручную; подставляется в автоустановку и используется для поиска MAC сетевых карт сервера (не BMC) и его порта на коммутаторе.</div>
+      <div class="grid">
+        <label class="f"><span>IP-адрес</span><input id="hnAddr" type="text" placeholder="192.168.1.10" autocomplete="off" spellcheck="false"></label>
+        <label class="f"><span>Маска</span><input id="hnMask" type="text" placeholder="255.255.255.0" autocomplete="off" spellcheck="false"></label>
+        <label class="f"><span>Шлюз</span><input id="hnGw" type="text" placeholder="192.168.1.1" autocomplete="off" spellcheck="false"></label>
+        <label class="f"><span>DNS</span><input id="hnDns" type="text" placeholder="77.88.8.8, 77.88.8.1" autocomplete="off" spellcheck="false"></label>
+        <label class="f"><span>Имя хоста</span><input id="hnHost" type="text" placeholder="server1.local" autocomplete="off" spellcheck="false"></label>
+      </div>
+      <div class="dlg-actions" style="margin-top:8px">
+        <button id="hnSave">Сохранить сеть</button>
+        <button class="ghost" id="hnResolve" title="Определить MAC хостовых NIC через ARP и Redfish Systems/EthernetInterfaces">Определить MAC</button>
+      </div>
+      <div id="hnStatus" class="muted" style="min-height:1.4em;font-size:13px"></div>
+    </fieldset>
   </div>
 
   <div id="isoBox" class="tabpane" hidden>
@@ -300,6 +342,11 @@
   </div>
 </dialog>
 
+<dialog id="swDlg">
+  <div class="dlg-head"><h2 id="swDlgTitle">Коммутатор</h2><button class="ghost sm" id="swDlgClose">Закрыть</button></div>
+  <div id="swDlgBody" class="muted">Загрузка…</div>
+</dialog>
+
 <script>
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -307,6 +354,7 @@ const fmtShort = t => t ? new Date(t * 1000).toLocaleString("ru-RU", { day: "2-d
 const fmt = t => t ? new Date(t * 1000).toLocaleString("ru-RU") : "—";
 let collecting = [], defaultCreds = false, dlgIp = null;
 let hosts = [], sortKey = "ip", sortDir = 1, wasRunning = false;
+let switches = [], swPolling = [], swDefaults = {}, swArmed = null, swProtoInit = false;
 
 const ipNum = ip => ip.split(".").reduce((a, b) => a * 256 + +b, 0);
 
@@ -346,7 +394,7 @@ function authTitle(i) {
   return "Методы аутентификации IPMI 1.5: " + (m.join(", ") || "RMCP+ (только 2.0)");
 }
 let vendorFilter = null;
-const searchText = h => [h.ip, h.mac, h.name, h.note, vendorOf(h), modelOf(h), h.info?.system?.serial, h.info?.system?.hostname].join(" ").toLowerCase();
+const searchText = h => [h.ip, h.mac, h.host_ip, h.host_hostname, h.name, h.note, vendorOf(h), modelOf(h), h.info?.system?.serial, h.info?.system?.hostname, ...(h.addresses || []).map(a => a.mac), ...(h.links || []).map(l => l.switch_name + " " + l.port_name)].join(" ").toLowerCase();
 
 function render() {
   const q = $("#q").value.trim().toLowerCase(), only = $("#onlyOnline").checked;
@@ -364,7 +412,7 @@ function render() {
     const power = h.info?.system?.power_state;
     const busy = collecting.includes(h.ip), has = h.has_creds || defaultCreds;
     return `<tr class="${h.online ? "" : "offline"}">
-      <td class="ipcell"><span class="dot" title="${h.online ? "в сети" : "не ответил в последнем скане"}"></span><a class="mono" href="https://${esc(h.ip)}/" target="_blank" rel="noopener">${esc(h.ip)}</a><div class="mono sub">${esc(h.mac || "")}</div></td>
+      <td class="ipcell"><span class="dot" title="${h.online ? "в сети" : "не ответил в последнем скане"}"></span><a class="mono" href="https://${esc(h.ip)}/" target="_blank" rel="noopener">${esc(h.ip)}</a><div class="mono sub">${esc(h.mac || "")}</div>${h.host_ip ? `<div class="mono sub" title="host IPv4">host: ${esc(h.host_ip)}${h.host_hostname ? " · " + esc(h.host_hostname) : ""}</div>` : ""}${(h.links || []).filter(l => l.addr_role === "host").slice(0, 2).map(l => `<div class="sub" title="${esc(l.addr_mac)}${l.vlan ? " · VLAN " + l.vlan : ""}">⇄ ${esc(l.switch_name || l.switch_ip)} / ${esc(l.port_name)}${l.vlan ? " · VLAN " + l.vlan : ""}${l.is_uplink ? " (магистраль)" : ""}</div>`).join("")}</td>
       <td class="srv"><input class="note nm" data-f="name" data-ip="${esc(h.ip)}" value="${esc(h.name)}" maxlength="100" placeholder="название"><input class="note" data-f="note" data-ip="${esc(h.ip)}" value="${esc(h.note)}" maxlength="500" placeholder="комментарий"></td>
       <td class="wrapc hw">${vendor || model ? `<div><b>${esc(vendor || "")}</b>${model && model !== vendor ? " " + esc(model.startsWith(vendor || "\0") ? model.slice(vendor.length).trim() : model) : ""}</div>` : '<span class="muted">—</span>'}${hwLines(h)}</td>
       <td title="${esc(authTitle(i))}"><div class="tags"><span class="pill info">IPMI ${esc(ver)}</span>${rf ? `<span class="pill" title="Redfish ${esc(rf.version || "")}">Redfish</span>` : ""}${i && i.auth_none ? '<span class="pill bad" title="BMC допускает вход без пароля">без пароля</span>' : ""}</div></td>
@@ -388,11 +436,14 @@ $("#q").addEventListener("input", render);
 $("#onlyOnline").addEventListener("change", render);
 
 async function refresh() {
-  const [st, h, sc] = await Promise.all([api("/api/status"), api("/api/hosts"), api("/api/scans")]);
+  const [st, h, sc, sw] = await Promise.all([api("/api/status"), api("/api/hosts"), api("/api/scans"), api("/api/switches")]);
   hosts = Array.isArray(h) ? h : [];
   collecting = st.collecting || []; defaultCreds = !!st.default_creds;
+  swPolling = st.polling_switches || [];
+  switches = (sw && sw.switches) || []; swDefaults = (sw && sw.defaults) || {};
   const ed = document.activeElement;
   if (!(ed && ed.classList && (ed.classList.contains("note") || ed.id === "q"))) render();  // не затирать поле, которое сейчас редактируют
+  renderSwitches();
   renderDlg();
   const r = st.running;
   $("#scanBtn").disabled = !!r;
@@ -435,6 +486,26 @@ function renderDlg() {
     html += `<div class="muted" style="margin-top:8px;font-size:12px">Источник: ${esc(i.source)}, ${esc(fmt(h.info_at))}</div>`;
   }
   $("#dlgInfo").innerHTML = html;
+  renderHostNetInfo(h);
+}
+function fillHostNet(h) {
+  $("#hnAddr").value = h.host_ip || "";
+  $("#hnMask").value = h.host_mask || "";
+  $("#hnGw").value = h.host_gw || "";
+  $("#hnDns").value = h.host_dns || "";
+  $("#hnHost").value = h.host_hostname || h.name || "";
+}
+function renderHostNetInfo(h) {
+  const addrs = h.addresses || [], links = h.links || [];
+  const parts = [];
+  const hostMacs = addrs.filter(a => a.role === "host" && a.mac);
+  if (hostMacs.length) parts.push("MAC хоста: " + hostMacs.map(a => `<span class="mono">${esc(a.mac)}</span> <span class="muted">(${esc(a.source)})</span>`).join(", "));
+  else if (h.host_ip) parts.push('<span class="warn">MAC хоста ещё не определён — нажмите «Определить MAC».</span>');
+  const bmcMac = addrs.filter(a => a.role === "bmc" && a.mac);
+  if (bmcMac.length) parts.push("MAC BMC: " + bmcMac.map(a => `<span class="mono">${esc(a.mac)}</span>`).join(", "));
+  if (links.length) parts.push("Порты коммутаторов: " + links.slice(0, 6).map(l =>
+    `${esc(l.switch_name || l.switch_ip)} / ${esc(l.port_name)}${l.vlan ? " (VLAN " + l.vlan + ")" : ""} — ${l.addr_role === "host" ? "хост" : "BMC"}${l.is_uplink ? " <span class=\"warn\">магистраль</span>" : ""}`).join("; "));
+  $("#hnStatus").innerHTML = parts.join("<br>");
 }
 let curTab = "tabInfo";
 function showTab(id) {
@@ -444,11 +515,13 @@ function showTab(id) {
 }
 document.querySelector(".tabs").addEventListener("click", e => { const b = e.target.closest("button[data-tab]"); if (b && !b.disabled) showTab(b.dataset.tab); });
 const AI_KEYS = { address: "#aiAddr", netmask: "#aiMask", gateway: "#aiGw", dns: "#aiDns", hostname: "#aiHost", disk: "#aiDisk", iface: "#aiIface", timezone: "#aiTz" };
-function aiRestore() {  // последние введённые сетевые параметры для этого BMC (без пароля)
+function aiRestore() {  // сеть из карточки сервера, иначе последние введённые параметры для этого BMC
+  const h = hosts.find(x => x.ip === dlgIp) || {};
   let saved = {}; try { saved = JSON.parse(localStorage.getItem("ai:" + dlgIp) || "{}"); } catch { }
+  const fromHost = { address: h.host_ip, netmask: h.host_mask, gateway: h.host_gw, dns: h.host_dns, hostname: h.host_hostname };
   for (const [k, sel] of Object.entries(AI_KEYS)) {
     const field = $(sel);
-    field.value = saved[k] || field.defaultValue;
+    field.value = fromHost[k] || saved[k] || field.defaultValue;
   }
 }
 function aiSave() { try { localStorage.setItem("ai:" + dlgIp, JSON.stringify(Object.fromEntries(Object.entries(AI_KEYS).map(([k, sel]) => [k, $(sel).value.trim()])))); } catch { } }
@@ -476,6 +549,7 @@ function openDlg(ip) {
   $("#dlgMsg").textContent = "";
   $("#vmStatus").textContent = ""; $("#isoUrl").value = ""; $("#isoBoot").checked = false;
   $("#aiMsg").innerHTML = ""; $("#aiPass").value = ""; $("#aiConfirm").checked = false; aiRestore();
+  fillHostNet(h); $("#hnStatus").innerHTML = "";
   showTunnel(null); api("/api/tunnel", { ip, action: "status" }).then(r => { if (dlgIp === ip && r.open) showTunnel(r); });
   showTab("tabInfo"); loadIso(); renderDlg(); $("#dlg").showModal();
 }
@@ -516,6 +590,9 @@ $("#aiGo").onclick = async () => {
       password: $("#aiPass").value, disk: v("#aiDisk"), iface: v("#aiIface"), timezone: v("#aiTz") });
     if (!r.ok) return fail(r.message || r.error || "Ошибка");
     aiSave(); $("#aiPass").value = ""; $("#aiConfirm").checked = false; showMedia(r);
+    const lh = hosts.find(x => x.ip === dlgIp);
+    if (lh) { lh.host_ip = v("#aiAddr"); lh.host_mask = v("#aiMask"); lh.host_gw = v("#aiGw"); lh.host_dns = v("#aiDns"); lh.host_hostname = v("#aiHost"); fillHostNet(lh); }
+    refresh();
     msg.innerHTML = `<div class="result ok"><b>${esc(r.message)}</b><ol>
       <li>Проверьте подключение ISO и разовую загрузку с CD в BMC, затем перезагрузите сервер.</li>
       <li>Дождитесь окончания установки, сервер перезагрузится сам. На Gen8 загрузка с виртуального CD идёт долго (до 15 минут).</li>
@@ -605,6 +682,20 @@ $("#isoInsert").onclick = () => {
   const fromLib = !!(f && url === f.url);
   mediaCall({ action: "insert", file: fromLib || !url ? file : null, url: fromLib ? null : (url || null), boot_once: $("#isoBoot").checked });
 };
+$("#hnSave").onclick = async () => {
+  const msg = $("#hnStatus"); msg.textContent = "Сохранение…";
+  const v = id => $(id).value.trim();
+  const r = await api("/api/hostnet", { ip: dlgIp, host_ip: v("#hnAddr"), host_mask: v("#hnMask"),
+    host_gw: v("#hnGw"), host_dns: v("#hnDns"), host_hostname: v("#hnHost") });
+  if (!r.ok) { msg.innerHTML = `<span class="bad">${esc(r.message || r.error || "Ошибка")}</span>`; return; }
+  await refresh(); msg.textContent = r.message || "Сохранено";
+};
+$("#hnResolve").onclick = async () => {
+  const msg = $("#hnStatus");
+  const r = await api("/api/resolve", { ip: dlgIp });
+  msg.textContent = r.message || r.error || "";
+  refresh();
+};
 $("#dlgGo").onclick = async () => {
   if (!(await saveCreds())) return;
   const r = await api("/api/collect", { ip: dlgIp });
@@ -646,6 +737,84 @@ $("#exportBtn").onclick = async () => {
   try { await navigator.clipboard.writeText(csv); $("#msg").textContent = "CSV скопирован в буфер обмена."; }
   catch { $("#msg").textContent = "Не удалось скопировать: используйте GET /api/hosts"; }
 };
+// --- коммутаторы ---
+const fmtBytes = n => { n = +n || 0; const u = ["Б", "КБ", "МБ", "ГБ", "ТБ"]; let i = 0; while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; } return n.toFixed(i ? 1 : 0) + " " + u[i]; };
+function renderSwitches() {
+  if (swDefaults.community && !$("#swComm").value) $("#swComm").placeholder = "пусто — community из конфига";
+  if (swDefaults.snmp_user && !$("#swUser").value) $("#swUser").placeholder = swDefaults.snmp_user;
+  if (!swProtoInit && swDefaults.snmp_auth_proto) {
+    const setSel = (id, v) => { if ([...$(id).options].some(o => o.value === v)) $(id).value = v; };
+    setSel("#swAuthProto", swDefaults.snmp_auth_proto);
+    setSel("#swPrivProto", swDefaults.snmp_priv_proto);
+    swProtoInit = true;
+  }
+  $("#swRows").innerHTML = switches.length ? switches.map(s => {
+    const busy = swPolling.includes(s.id);
+    const name = s.name || s.sys_name || s.ip;
+    return `<tr>
+      <td class="ipcell"><b>${esc(name)}</b><div class="mono sub">${esc(s.ip)} · SNMP ${esc(s.snmp_version)}</div></td>
+      <td class="wrapc">${s.vendor || s.model ? `<div><b>${esc(s.vendor || "")}</b> ${esc(s.model || "")}</div><div class="sub">${esc(s.os_version || "")}</div>` : '<span class="muted">—</span>'}</td>
+      <td>${s.last_seen ? `<b>${s.ports_up}</b> / ${s.ports_total}<div class="sub">${s.uplinks ? "магистралей: " + s.uplinks : ""}</div>` : "—"}</td>
+      <td>${s.last_seen ? s.mac_count : "—"}</td>
+      <td class="wrapc">${busy ? '<span class="spin"></span>опрос…' : s.last_error ? `<span class="bad" title="${esc(s.last_error)}">⚠ ${esc(s.last_error).slice(0, 80)}</span>` : s.last_seen ? esc(ago(s.last_seen)) : '<span class="muted">не опрашивался</span>'}</td>
+      <td><div class="row" style="flex-wrap:nowrap"><button class="ghost sm swPorts" data-id="${s.id}">Порты</button><button class="ghost sm swPoll" data-id="${s.id}" ${busy ? "disabled" : ""}>Опросить</button><button class="del swDel" data-id="${s.id}" title="Удалить коммутатор">${swArmed === s.id ? "удалить?" : "✕"}</button></div></td>
+    </tr>`;
+  }).join("") : '<tr><td colspan="6" class="muted">Коммутаторов пока нет — добавьте Cisco, SNR или MikroTik по SNMP.</td></tr>';
+}
+$("#swAdd").onclick = async () => {
+  const v = id => $(id).value.trim();
+  if (!v("#swIp")) { $("#swMsg").textContent = "Укажите IP-адрес коммутатора."; return; }
+  const body = { ip: v("#swIp"), name: v("#swName"), snmp_version: $("#swVer").value,
+    community: v("#swComm"), snmp_user: v("#swUser"),
+    snmp_auth_proto: $("#swAuthProto").value, snmp_priv_proto: $("#swPrivProto").value,
+    snmp_auth_pass: v("#swAuthPass"), snmp_priv_pass: v("#swPrivPass") };
+  const r = await api("/api/switches", body);
+  $("#swMsg").textContent = r.message || r.error || "";
+  if (r.ok) { $("#swIp").value = ""; $("#swName").value = ""; $("#swAuthPass").value = ""; $("#swPrivPass").value = ""; refresh(); }
+};
+$("#swPollAll").onclick = async () => {
+  const r = await api("/api/switches/poll", { all: true });
+  $("#swMsg").textContent = r.message || r.error || ""; refresh();
+};
+$("#swRows").addEventListener("click", async e => {
+  const poll = e.target.closest(".swPoll"), del = e.target.closest(".swDel"), ports = e.target.closest(".swPorts");
+  if (poll) { const r = await api("/api/switches/poll", { id: +poll.dataset.id }); $("#swMsg").textContent = r.message || r.error || ""; refresh(); }
+  else if (ports) { openSwPorts(+ports.dataset.id); }
+  else if (del) {
+    const id = +del.dataset.id;
+    if (swArmed === id) { swArmed = null; const r = await api("/api/switches/delete", { id }); $("#swMsg").textContent = r.message || r.error || ""; refresh(); }
+    else { swArmed = id; renderSwitches(); setTimeout(() => { if (swArmed === id) { swArmed = null; renderSwitches(); } }, 3000); }
+  }
+});
+async function openSwPorts(id) {
+  $("#swDlgTitle").textContent = "Порты коммутатора"; $("#swDlgBody").textContent = "Загрузка…"; $("#swDlg").showModal();
+  const r = await api("/api/switch_ports?id=" + id);
+  if (r.error) { $("#swDlgBody").innerHTML = `<span class="bad">${esc(r.error)}</span>`; return; }
+  const s = r.switch;
+  $("#swDlgTitle").textContent = `${s.name || s.sys_name || s.ip} — ${s.ip}`;
+  const ports = r.ports || [], fdb = r.fdb || [];
+  $("#swDlgBody").innerHTML = `
+    <div class="sub" style="margin-bottom:8px">${esc(s.vendor || "")} ${esc(s.model || "")} ${esc(s.os_version ? "· " + s.os_version : "")}</div>
+    <div class="table-wrap" style="max-height:45vh;overflow:auto;margin-bottom:12px"><table>
+      <thead><tr><th>Порт</th><th>Имя</th><th>Линк</th><th>Скорость</th><th>MAC</th><th>Вход / выход</th><th>Ошибки</th></tr></thead>
+      <tbody>${ports.map(p => `<tr>
+        <td class="mono">${p.if_index}</td>
+        <td class="wrapc">${esc(p.name)}${p.alias ? `<div class="sub">${esc(p.alias)}</div>` : ""}${p.is_uplink ? ' <span class="pill warn">магистраль</span>' : ""}</td>
+        <td><span class="pill ${p.oper_up ? "ok" : "off"}">${p.oper_up ? "up" : "down"}</span></td>
+        <td>${p.speed_mbps ? esc(p.speed_mbps) + " Мбит/с" : "—"}</td>
+        <td>${p.mac_count}</td>
+        <td title="всего счётчики">${fmtBytes(p.in_octets)} / ${fmtBytes(p.out_octets)}</td>
+        <td class="wrapc">${p.in_errors + p.out_errors ? `<span class="warn">${p.in_errors} / ${p.out_errors}</span>` : "0"}</td>
+      </tr>`).join("") || '<tr><td colspan="7" class="muted">Нет портов (коммутатор ещё не опрашивался).</td></tr>'}</tbody>
+    </table></div>
+    <b>MAC-таблица</b> <span class="muted">(первые ${fdb.length})</span>
+    <div class="table-wrap" style="max-height:30vh;overflow:auto;margin-top:6px"><table>
+      <thead><tr><th>MAC</th><th>VLAN</th><th>Порт</th></tr></thead>
+      <tbody>${fdb.map(f => `<tr><td class="mono">${esc(f.mac)}</td><td>${f.vlan || "—"}</td><td>${esc(f.port_name || f.if_index)}${f.is_uplink ? ' <span class="pill warn">магистраль</span>' : ""}</td></tr>`).join("") || '<tr><td colspan="3" class="muted">MAC-таблица пуста.</td></tr>'}</tbody>
+    </table></div>`;
+}
+$("#swDlgClose").onclick = () => $("#swDlg").close();
+
 refresh();
 refreshIsoLib();
 setInterval(refresh, 4000);

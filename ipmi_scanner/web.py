@@ -292,7 +292,40 @@ def make_handler(cfg: Config, storage: Storage, service: ScanService):
                     "now": time.time(),
                     "collecting": service.collecting,
                     "default_creds": service.has_default_creds(),
+                    "polling_switches": service.polling_switches,
+                    "resolving_hosts": service.resolving_hosts,
+                    "clickhouse": bool(cfg.clickhouse.url),
                 })
+            elif path == "/api/switches":
+                self._json({
+                    "switches": storage.switches(),
+                    "defaults": {
+                        "snmp_version": cfg.switches.snmp_version,
+                        "community": "задан по умолчанию" if cfg.switches.community else "",
+                        "snmp_user": cfg.switches.username,
+                        "snmp_auth_proto": cfg.switches.auth_proto,
+                        "snmp_priv_proto": cfg.switches.priv_proto,
+                        "interval_minutes": cfg.switches.interval_minutes,
+                    },
+                })
+            elif path == "/api/switch_ports":
+                q = parse_qs(urlparse(self.path).query)
+                try:
+                    sid = int((q.get("id") or ["0"])[0])
+                except ValueError:
+                    sid = 0
+                sw = storage.get_switch(sid, secrets=False)
+                if not sw:
+                    self._json({"error": "not found"}, 404)
+                    return
+                self._json({
+                    "switch": sw,
+                    "ports": storage.switch_ports(sid),
+                    "fdb": storage.switch_fdb(sid, limit=500),
+                })
+            elif path == "/api/mac_lookup":
+                mac = parse_qs(urlparse(self.path).query).get("mac", [""])[0]
+                self._json({"mac": mac, "matches": storage.mac_lookup(mac)})
             else:
                 self._json({"error": "not found"}, 404)
 
@@ -322,10 +355,12 @@ def make_handler(cfg: Config, storage: Storage, service: ScanService):
                 ok = storage.set_meta(str(body.get("ip", "")), name if isinstance(name, str) else None,
                                       note if isinstance(note, str) else None)
                 self._json({"ok": ok}, 200 if ok else 404)
-            elif path in ("/api/creds", "/api/collect", "/api/media", "/api/autoinstall", "/api/tunnel"):
-                # без пароля панели принимать пароли BMC можно только на loopback
+            elif path in ("/api/creds", "/api/collect", "/api/media", "/api/autoinstall", "/api/tunnel",
+                          "/api/switches", "/api/switches/delete", "/api/switches/poll",
+                          "/api/hostnet", "/api/resolve"):
+                # без пароля панели принимать пароли BMC и SNMP можно только на loopback
                 if not cfg.web.password and cfg.web.listen not in ("127.0.0.1", "localhost", "::1"):
-                    self._json({"error": "Вход в BMC отключён: задайте пароль панели (web.password)"}, 403)
+                    self._json({"error": "Операция отключена: задайте пароль панели (web.password)"}, 403)
                     return
                 if path == "/api/creds":
                     self._creds(body)
@@ -335,6 +370,61 @@ def make_handler(cfg: Config, storage: Storage, service: ScanService):
                     self._autoinstall(body)
                 elif path == "/api/tunnel":
                     self._tunnel(body)
+                elif path == "/api/switches":
+                    data = dict(body)
+                    data.setdefault("snmp_version", cfg.switches.snmp_version)
+                    data.setdefault("community", cfg.switches.community)
+                    data.setdefault("snmp_user", cfg.switches.username)
+                    data.setdefault("snmp_auth_proto", cfg.switches.auth_proto)
+                    data.setdefault("snmp_priv_proto", cfg.switches.priv_proto)
+                    ok, msg, sid = storage.add_switch(data)
+                    self._json({"ok": ok, "message": msg, "id": sid}, 200 if ok else 400)
+                elif path == "/api/switches/delete":
+                    try:
+                        sid = int(body.get("id"))
+                    except (TypeError, ValueError):
+                        self._json({"ok": False, "message": "Некорректный id"}, 400)
+                        return
+                    ok = storage.delete_switch(sid)
+                    self._json({"ok": ok, "message": "Коммутатор удалён" if ok else "Не найден"}, 200 if ok else 404)
+                elif path == "/api/switches/poll":
+                    ids = None
+                    if not body.get("all"):
+                        raw_ids = body.get("ids")
+                        if raw_ids is None and body.get("id") is not None:
+                            raw_ids = [body.get("id")]
+                        if not isinstance(raw_ids, list) or not raw_ids:
+                            self._json({"ok": False, "message": "Укажите id коммутатора или all: true"}, 400)
+                            return
+                        try:
+                            ids = [int(x) for x in raw_ids]
+                        except (TypeError, ValueError):
+                            self._json({"ok": False, "message": "Некорректный id"}, 400)
+                            return
+                    ok, msg = service.poll_switches_async(ids)
+                    self._json({"ok": ok, "message": msg}, 200 if ok else 409)
+                elif path == "/api/hostnet":
+                    ip = str(body.get("ip", ""))
+                    if not storage.host_exists(ip):
+                        self._json({"ok": False, "message": "Хост не найден"}, 404)
+                        return
+                    err = storage.set_host_network(ip, body, source="manual")
+                    if err:
+                        self._json({"ok": False, "message": err}, 400)
+                        return
+                    if storage.get_host_network(ip).get("host_ip"):
+                        service.resolve_hosts_async([ip])
+                    self._json({"ok": True, "message": "Сеть сервера сохранена"})
+                elif path == "/api/resolve":
+                    ips = None
+                    if not body.get("all"):
+                        ip = str(body.get("ip", ""))
+                        if not storage.host_exists(ip):
+                            self._json({"ok": False, "message": "Хост не найден"}, 404)
+                            return
+                        ips = [ip]
+                    ok, msg = service.resolve_hosts_async(ips)
+                    self._json({"ok": ok, "message": msg}, 200 if ok else 409)
                 else:
                     self._collect(body)
             elif path == "/api/iso/delete":

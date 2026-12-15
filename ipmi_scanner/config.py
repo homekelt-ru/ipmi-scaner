@@ -56,12 +56,41 @@ class TunnelConfig:
 
 
 @dataclass
+class SwitchConfig:
+    # опрос коммутаторов по SNMP: 0 — только вручную (кнопкой в панели)
+    interval_minutes: int = 0
+    timeout: float = 2.0
+    retries: int = 1
+    max_parallel: int = 8
+    snmp_version: str = "2c"      # 2c | 3
+    community: str = "public"     # по умолчанию для коммутаторов без своей строки
+    username: str = ""            # SNMPv3
+    auth_proto: str = "SHA"
+    auth_pass: str = ""
+    priv_proto: str = "AES"
+    priv_pass: str = ""
+    uplink_macs: int = 8          # порт с таким числом MAC считается магистралью
+    resolve_hosts: bool = True    # определять MAC хостов по ARP/Redfish
+
+
+@dataclass
+class ClickHouseConfig:
+    # необязательная история счётчиков портов; пусто — только SQLite (последние значения и 30 дней истории)
+    url: str = ""
+    database: str = "default"
+    table: str = "port_counters"
+    timeout: float = 5.0
+
+
+@dataclass
 class Config:
     scan: ScanConfig = field(default_factory=ScanConfig)
     web: WebConfig = field(default_factory=WebConfig)
     bmc: BmcConfig = field(default_factory=BmcConfig)
     iso: IsoConfig = field(default_factory=IsoConfig)
     tunnel: TunnelConfig = field(default_factory=TunnelConfig)
+    switches: SwitchConfig = field(default_factory=SwitchConfig)
+    clickhouse: ClickHouseConfig = field(default_factory=ClickHouseConfig)
     database: str = "./data/ipmi.db"
 
 
@@ -93,6 +122,23 @@ _ENV = {
     "IPMI_TUNNEL_IDLE_MINUTES": ("tunnel", "idle_minutes", float),
     "IPMI_TUNNEL_LISTEN": ("tunnel", "listen", str),
     "IPMI_BMC_MAX_PARALLEL": ("bmc", "max_parallel", int),
+    "IPMI_SWITCH_INTERVAL_MINUTES": ("switches", "interval_minutes", int),
+    "IPMI_SWITCH_TIMEOUT": ("switches", "timeout", float),
+    "IPMI_SWITCH_RETRIES": ("switches", "retries", int),
+    "IPMI_SWITCH_MAX_PARALLEL": ("switches", "max_parallel", int),
+    "IPMI_SWITCH_SNMP_VERSION": ("switches", "snmp_version", str),
+    "IPMI_SWITCH_COMMUNITY": ("switches", "community", str),
+    "IPMI_SWITCH_USERNAME": ("switches", "username", str),
+    "IPMI_SWITCH_AUTH_PROTO": ("switches", "auth_proto", str),
+    "IPMI_SWITCH_AUTH_PASS": ("switches", "auth_pass", str),
+    "IPMI_SWITCH_PRIV_PROTO": ("switches", "priv_proto", str),
+    "IPMI_SWITCH_PRIV_PASS": ("switches", "priv_pass", str),
+    "IPMI_SWITCH_UPLINK_MACS": ("switches", "uplink_macs", int),
+    "IPMI_SWITCH_RESOLVE_HOSTS": ("switches", "resolve_hosts", lambda s: s.strip().lower() in ("1", "true", "yes", "on")),
+    "IPMI_CLICKHOUSE_URL": ("clickhouse", "url", str),
+    "IPMI_CLICKHOUSE_DATABASE": ("clickhouse", "database", str),
+    "IPMI_CLICKHOUSE_TABLE": ("clickhouse", "table", str),
+    "IPMI_CLICKHOUSE_TIMEOUT": ("clickhouse", "timeout", float),
 }
 
 
@@ -116,6 +162,12 @@ def load(path: str | None) -> Config:
         for k, v in raw.get("tunnel", {}).items():
             if hasattr(cfg.tunnel, k):
                 setattr(cfg.tunnel, k, v)
+        for k, v in raw.get("switches", {}).items():
+            if hasattr(cfg.switches, k):
+                setattr(cfg.switches, k, v)
+        for k, v in raw.get("clickhouse", {}).items():
+            if hasattr(cfg.clickhouse, k):
+                setattr(cfg.clickhouse, k, v)
         cfg.database = raw.get("storage", {}).get("database", cfg.database)
     for env, (section, key, conv) in _ENV.items():
         val = os.environ.get(env)

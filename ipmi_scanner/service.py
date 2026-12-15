@@ -10,12 +10,64 @@ import urllib.parse
 
 from concurrent.futures import ThreadPoolExecutor
 
-from . import autoinstall, bmc, scanner, smbserver
+from . import autoinstall, bmc, metrics, scanner, smbserver, switches
 from .tunnel import TunnelManager
 from .config import Config
-from .storage import Storage
+from .storage import Storage, norm_mac
 
 log = logging.getLogger(__name__)
+
+
+def _direct_ipv4(ip: str) -> bool:
+    """Адрес в прямо подключённой сети (без маршрутизатора) — по /proc/net/route."""
+    try:
+        n = int.from_bytes(socket.inet_aton(ip), "little")
+        with open("/proc/net/route", encoding="ascii") as f:
+            next(f, None)
+            for line in f:
+                parts = line.split()
+                if len(parts) < 8:
+                    continue
+                dest, gw, flags, mask = parts[1], parts[2], int(parts[3], 16), parts[7]
+                if not flags & 0x1:  # RTF_UP
+                    continue
+                if dest == "00000000" and mask == "00000000":
+                    continue
+                d = int(dest, 16)
+                m = int(mask, 16)
+                if (n & m) == (d & m):
+                    return not (flags & 0x2)  # RTF_GATEWAY
+    except (OSError, ValueError):
+        return False
+    return False
+
+
+def _arp_mac(ip: str, wait: float = 0.8) -> str | None:
+    """MAC для IPv4 в своей L2-сети: шлём UDP-пакет (вызывает ARP) и читаем таблицу соседей."""
+    if not _direct_ipv4(ip):
+        return None
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sk:
+            sk.settimeout(0.05)
+            sk.sendto(b"\x00", (ip, 9))
+    except OSError:
+        pass
+    deadline = time.time() + wait
+    while True:
+        try:
+            with open("/proc/net/arp", encoding="ascii") as f:
+                next(f, None)
+                for line in f:
+                    parts = line.split()
+                    if len(parts) >= 4 and parts[0] == ip and int(parts[2], 16) & 0x2:
+                        mac = norm_mac(parts[3])
+                        if mac and mac != "00:00:00:00:00:00":
+                            return mac
+        except (OSError, ValueError):
+            pass
+        if time.time() >= deadline:
+            return None
+        time.sleep(0.1)
 
 
 def _local_ip_for(target: str) -> str:
@@ -39,6 +91,13 @@ class ScanService:
         self._clock = threading.Lock()
         self._collecting: set[str] = set()
         self._installing: set[str] = set()
+        self._polling_switches: set[int] = set()
+        self._resolving: set[str] = set()
+        self._next_switch_poll: float | None = None
+        self._next_host_resolve: float | None = None
+        self.ch_metrics = (metrics.ClickHouseMetrics(cfg.clickhouse.url, cfg.clickhouse.database,
+                                                    cfg.clickhouse.table, cfg.clickhouse.timeout)
+                           if cfg.clickhouse.url else None)
         t = cfg.tunnel
         self.tunnels = TunnelManager(t.port_min, t.port_max, t.listen, t.idle_minutes * 60)
 
@@ -46,6 +105,16 @@ class ScanService:
     def collecting(self) -> list[str]:
         with self._clock:
             return sorted(self._collecting)
+
+    @property
+    def polling_switches(self) -> list[int]:
+        with self._clock:
+            return sorted(self._polling_switches)
+
+    @property
+    def resolving_hosts(self) -> list[str]:
+        with self._clock:
+            return sorted(self._resolving)
 
     def has_default_creds(self) -> bool:
         return bool(self.cfg.bmc.username and self.cfg.bmc.password)
@@ -116,7 +185,19 @@ class ScanService:
             if "error" in res:
                 autoinstall.cleanup(self.cfg.iso.dir, ip=ip)
                 return res
-            res["message"] = "Образ автоустановки собран. " + res["message"]
+            # сетевые параметры из формы сохраняем в карточку сервера (host IPv4)
+            err = self.storage.set_host_network(ip, {
+                "host_ip": params.get("address", ""), "host_mask": params.get("netmask", ""),
+                "host_gw": params.get("gateway", ""), "host_dns": params.get("dns") or [],
+                "host_hostname": params.get("hostname", ""),
+            }, source="autoinstall")
+            if err:
+                log.warning("Автоустановка %s: сеть сервера не сохранена: %s", ip, err)
+                res["message"] = ("Образ автоустановки собран. " + res["message"]
+                                  + f" Внимание: сеть сервера не сохранена в карточке: {err}")
+            else:
+                self.resolve_hosts_async([ip])
+                res["message"] = "Образ автоустановки собран. " + res["message"]
             return res
         finally:
             with self._clock:
@@ -154,6 +235,148 @@ class ScanService:
         finally:
             with self._clock:
                 self._collecting.discard(ip)
+
+    # --- коммутаторы ---
+
+    def _switch_conn(self, sw: dict) -> dict:
+        s = self.cfg.switches
+        return {
+            **sw,
+            "community": sw.get("community") or s.community,
+            "snmp_version": sw.get("snmp_version") or s.snmp_version,
+            "snmp_user": sw.get("snmp_user") or s.username,
+            "snmp_auth_proto": sw.get("snmp_auth_proto") or s.auth_proto,
+            "snmp_auth_pass": sw.get("snmp_auth_pass") or s.auth_pass,
+            "snmp_priv_proto": sw.get("snmp_priv_proto") or s.priv_proto,
+            "snmp_priv_pass": sw.get("snmp_priv_pass") or s.priv_pass,
+        }
+
+    def poll_switches_async(self, ids: list[int] | None = None) -> tuple[bool, str]:
+        sws = self.storage.switches()
+        if ids is None:
+            ids = [s["id"] for s in sws if s["enabled"]]
+        known = {s["id"] for s in sws}
+        ids = [int(i) for i in ids if int(i) in known]
+        if not ids:
+            return False, "Нет коммутаторов для опроса" if not sws else "Не выбраны коммутаторы"
+        with self._clock:
+            ids = [i for i in ids if i not in self._polling_switches]
+            if not ids:
+                return False, "Опрос коммутаторов уже выполняется"
+            self._polling_switches.update(ids)
+        threading.Thread(target=self._poll_many, args=(ids,), daemon=True).start()
+        return True, f"Опрос коммутаторов: {len(ids)}"
+
+    def _poll_many(self, ids: list[int]) -> None:
+        workers = max(1, min(self.cfg.switches.max_parallel, len(ids)))
+        with ThreadPoolExecutor(max_workers=workers) as ex:
+            list(ex.map(self._poll_one_switch, ids))
+        if self.cfg.switches.resolve_hosts:
+            self._resolve_all_hosts()
+
+    def _poll_one_switch(self, switch_id: int) -> None:
+        try:
+            sw = self.storage.get_switch(switch_id, secrets=True)
+            if not sw:
+                return
+            conn = self._switch_conn(sw)
+            log.info("Опрос коммутатора %s (%s)", sw["ip"], sw.get("name") or sw.get("vendor") or "")
+            data = switches.poll(conn, timeout=self.cfg.switches.timeout, retries=self.cfg.switches.retries,
+                                 uplink_macs=self.cfg.switches.uplink_macs)
+            self.storage.save_switch_poll(switch_id, data)
+            if self.ch_metrics:
+                try:
+                    self.ch_metrics.record(switch_id, data.get("ports") or [], int(time.time()))
+                except Exception as e:
+                    log.warning("ClickHouse: не удалось записать счётчики (%s)", e)
+        except Exception as e:
+            log.warning("Коммутатор %s: ошибка опроса: %s", switch_id, e)
+            self.storage.set_switch_error(switch_id, str(e) or type(e).__name__)
+        finally:
+            with self._clock:
+                self._polling_switches.discard(switch_id)
+
+    # --- MAC хостов (ARP / Redfish) ---
+
+    def resolve_hosts_async(self, ips: list[str] | None = None) -> tuple[bool, str]:
+        rows = self.storage.hosts_with_host_ip()
+        if ips is not None:
+            wanted = set(ips)
+            rows = [r for r in rows if r["ip"] in wanted]
+        if not rows:
+            return False, "Нет серверов с назначенным IPv4"
+        with self._clock:
+            todo = [r for r in rows if r["ip"] not in self._resolving]
+            if not todo:
+                return False, "Определение MAC уже выполняется"
+            self._resolving.update(r["ip"] for r in todo)
+        threading.Thread(target=self._resolve_many, args=(todo,), daemon=True).start()
+        return True, f"Определение MAC: {len(todo)} сервер(ов)"
+
+    def _resolve_many(self, rows: list[dict]) -> None:
+        try:
+            workers = max(1, min(self.cfg.bmc.max_parallel, len(rows)))
+            with ThreadPoolExecutor(max_workers=workers) as ex:
+                list(ex.map(self._resolve_host_row, rows))
+        finally:
+            with self._clock:
+                for r in rows:
+                    self._resolving.discard(r["ip"])
+
+    def _resolve_host_row(self, row: dict) -> None:
+        bmc_ip = row["ip"]
+        host_ip = row["host_ip"]
+        hostname = row.get("host_hostname") or row.get("name") or ""
+        try:
+            mac = _arp_mac(host_ip)
+            if mac:
+                self.storage.set_host_address(bmc_ip, "host", mac, "arp", ip=host_ip, hostname=hostname)
+            creds = self.creds_for(bmc_ip)
+            if creds:
+                try:
+                    nics = bmc.host_nics(bmc_ip, creds[0], creds[1], timeout=self.cfg.bmc.timeout)
+                    # Redfish отдаёт актуальный список NIC — старые записи источника убираем
+                    self.storage.clear_host_addresses(bmc_ip, "host", "redfish")
+                    for nic in nics:
+                        self.storage.set_host_address(
+                            bmc_ip, "host", nic["mac"], "redfish", ip=host_ip,
+                            hostname=nic.get("hostname") or hostname, replace=False)
+                except Exception as e:
+                    log.debug("Redfish host NIC %s: %s", bmc_ip, e)
+            if row.get("mac"):
+                self.storage.set_host_address(bmc_ip, "bmc", row["mac"], "scan", ip=bmc_ip)
+        except Exception:
+            log.exception("Определение MAC для %s", bmc_ip)
+        finally:
+            with self._clock:
+                self._resolving.discard(bmc_ip)
+
+    def _resolve_all_hosts(self) -> None:
+        rows = self.storage.hosts_with_host_ip()
+        now = time.time()
+        with self._clock:
+            todo = [r for r in rows if r["ip"] not in self._resolving]
+            if not todo:
+                return
+            self._resolving.update(r["ip"] for r in todo)
+        self._next_host_resolve = now + max(60, (self.cfg.switches.interval_minutes or 5) * 60)
+        threading.Thread(target=self._resolve_many, args=(todo,), daemon=True).start()
+
+    def switches_loop(self) -> None:
+        interval = self.cfg.switches.interval_minutes * 60
+        if interval > 0:
+            self._next_switch_poll = time.time() + 5
+        if self.cfg.switches.resolve_hosts:
+            self._next_host_resolve = time.time() + 10
+        while not self._stop.is_set():
+            now = time.time()
+            if interval > 0 and self._next_switch_poll and now >= self._next_switch_poll:
+                ok, msg = self.poll_switches_async()
+                log.info("Плановый опрос коммутаторов: %s", msg)
+                self._next_switch_poll = now + interval
+            if self._next_host_resolve and now >= self._next_host_resolve:
+                self._resolve_all_hosts()
+            self._stop.wait(5)
 
     def start_async(self, targets: list[str] | None = None) -> tuple[bool, str]:
         targets = targets or self.cfg.scan.networks

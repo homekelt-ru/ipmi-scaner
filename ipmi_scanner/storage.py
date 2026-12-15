@@ -1,13 +1,79 @@
 """Хранилище результатов в SQLite."""
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
+import re
 import sqlite3
 import threading
 import time
 
 from .scanner import HostResult, target_contains
+
+_HOSTNAME_RE = re.compile(
+    r"[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*")
+
+
+SNMP_AUTH_PROTOS = ("MD5", "SHA", "SHA-224", "SHA-256", "SHA-384", "SHA-512")
+SNMP_PRIV_PROTOS = ("DES", "AES", "AES-192", "AES-256")
+
+
+def norm_mac(mac: str | None) -> str | None:
+    if not mac:
+        return None
+    s = str(mac).strip().lower().replace("-", ":")
+    if re.fullmatch(r"([0-9a-f]{2}:){5}[0-9a-f]{2}", s):
+        return s
+    if re.fullmatch(r"[0-9a-f]{12}", s):
+        return ":".join(s[i:i + 2] for i in range(0, 12, 2))
+    return None
+
+
+def validate_host_network(p: dict) -> dict:
+    """Проверяет и нормализует ручные сетевые параметры сервера (host IPv4)."""
+    def ipv4(v, what="IP-адрес"):
+        s = str(v or "").strip()
+        if not s:
+            return ""
+        try:
+            return str(ipaddress.IPv4Address(s))
+        except ValueError:
+            raise ValueError(f"{what}: нужен IPv4-адрес") from None
+
+    addr = ipv4(p.get("host_ip"))
+    mask = str(p.get("host_mask") or "").strip() or "255.255.255.0"
+    try:
+        if mask.isdigit():
+            mask = str(ipaddress.IPv4Network(f"0.0.0.0/{int(mask)}").netmask)
+        else:
+            mask = str(ipaddress.IPv4Network(f"0.0.0.0/{mask}").netmask)
+    except ValueError:
+        raise ValueError("Маска: например 255.255.255.0 или 24") from None
+    gw = ipv4(p.get("host_gw"), "Шлюз")
+    if not addr:
+        return {"host_ip": "", "host_mask": "", "host_gw": "", "host_dns": "", "host_hostname": ""}
+    iface = ipaddress.IPv4Interface(f"{addr}/{mask}")
+    if iface.ip == iface.network.network_address or iface.ip == iface.network.broadcast_address:
+        raise ValueError("IP-адрес не может быть адресом сети или широковещательным")
+    if gw:
+        if ipaddress.IPv4Address(gw) == iface.ip:
+            raise ValueError("Шлюз совпадает с IP-адресом сервера")
+        if ipaddress.IPv4Address(gw) not in iface.network:
+            raise ValueError("Шлюз не входит в сеть адреса")
+    raw_dns = p.get("host_dns")
+    if isinstance(raw_dns, (list, tuple)):
+        dns_list = [str(x) for x in raw_dns]
+    else:
+        dns_list = str(raw_dns or "").replace(",", " ").split()
+    if len(dns_list) > 3:
+        raise ValueError("DNS: не более трёх адресов")
+    dns = [ipv4(x, "DNS") for x in dns_list]
+    hostname = str(p.get("host_hostname") or "").strip()
+    if hostname and (len(hostname) > 253 or not _HOSTNAME_RE.fullmatch(hostname)):
+        raise ValueError("Имя хоста: латиница, цифры, - и точки")
+    return {"host_ip": addr, "host_mask": mask, "host_gw": gw,
+            "host_dns": ", ".join(dns), "host_hostname": hostname}
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS hosts (
@@ -36,6 +102,83 @@ CREATE TABLE IF NOT EXISTS creds (
     username  TEXT NOT NULL,
     password  TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS host_addresses (
+    id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    bmc_ip    TEXT NOT NULL,
+    role      TEXT NOT NULL DEFAULT 'host',
+    ip        TEXT,
+    hostname  TEXT NOT NULL DEFAULT '',
+    mac       TEXT,
+    source    TEXT NOT NULL DEFAULT 'manual',
+    first_seen REAL NOT NULL,
+    last_seen  REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS switches (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    ip             TEXT NOT NULL UNIQUE,
+    name           TEXT NOT NULL DEFAULT '',
+    vendor         TEXT NOT NULL DEFAULT '',
+    model          TEXT NOT NULL DEFAULT '',
+    serial         TEXT NOT NULL DEFAULT '',
+    os_version     TEXT NOT NULL DEFAULT '',
+    sys_name       TEXT NOT NULL DEFAULT '',
+    community      TEXT NOT NULL DEFAULT '',
+    snmp_version   TEXT NOT NULL DEFAULT '2c',
+    snmp_user      TEXT NOT NULL DEFAULT '',
+    snmp_auth_proto TEXT NOT NULL DEFAULT 'SHA',
+    snmp_auth_pass TEXT NOT NULL DEFAULT '',
+    snmp_priv_proto TEXT NOT NULL DEFAULT 'AES',
+    snmp_priv_pass TEXT NOT NULL DEFAULT '',
+    enabled        INTEGER NOT NULL DEFAULT 1,
+    last_seen      REAL,
+    last_error     TEXT,
+    created        REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS switch_ports (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    switch_id   INTEGER NOT NULL,
+    if_index    INTEGER NOT NULL,
+    name        TEXT NOT NULL DEFAULT '',
+    alias       TEXT NOT NULL DEFAULT '',
+    speed_mbps  INTEGER NOT NULL DEFAULT 0,
+    admin_up    INTEGER NOT NULL DEFAULT 1,
+    oper_up     INTEGER NOT NULL DEFAULT 0,
+    mac         TEXT,
+    is_uplink   INTEGER NOT NULL DEFAULT 0,
+    mac_count   INTEGER NOT NULL DEFAULT 0,
+    fdb_vlans   TEXT NOT NULL DEFAULT '[]',
+    in_octets   INTEGER NOT NULL DEFAULT 0,
+    out_octets  INTEGER NOT NULL DEFAULT 0,
+    in_errors   INTEGER NOT NULL DEFAULT 0,
+    out_errors  INTEGER NOT NULL DEFAULT 0,
+    in_discards INTEGER NOT NULL DEFAULT 0,
+    out_discards INTEGER NOT NULL DEFAULT 0,
+    continuity  INTEGER NOT NULL DEFAULT 0,
+    updated_at  REAL,
+    UNIQUE(switch_id, if_index)
+);
+CREATE TABLE IF NOT EXISTS mac_table (
+    switch_id INTEGER NOT NULL,
+    if_index  INTEGER NOT NULL,
+    vlan      INTEGER NOT NULL DEFAULT 0,
+    mac       TEXT NOT NULL,
+    seen_at   REAL NOT NULL,
+    PRIMARY KEY (switch_id, if_index, vlan, mac)
+);
+CREATE TABLE IF NOT EXISTS port_counters (
+    ts          REAL NOT NULL,
+    switch_id   INTEGER NOT NULL,
+    if_index    INTEGER NOT NULL,
+    in_octets   INTEGER NOT NULL,
+    out_octets  INTEGER NOT NULL,
+    in_errors   INTEGER NOT NULL,
+    out_errors  INTEGER NOT NULL,
+    in_discards INTEGER NOT NULL,
+    out_discards INTEGER NOT NULL,
+    oper_up     INTEGER NOT NULL,
+    speed_mbps  INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_port_counters_ts ON port_counters(ts);
 """
 
 
@@ -56,10 +199,15 @@ class Storage:
         self.db.executescript(SCHEMA)
         cols = {r[1] for r in self.db.execute("PRAGMA table_info(hosts)")}
         for name, ddl in (("info", "TEXT"), ("info_at", "REAL"), ("info_error", "TEXT"),
-                          ("name", "TEXT NOT NULL DEFAULT ''")):
+                          ("name", "TEXT NOT NULL DEFAULT ''"),
+                          ("host_ip", "TEXT"), ("host_mask", "TEXT"), ("host_gw", "TEXT"),
+                          ("host_dns", "TEXT"), ("host_hostname", "TEXT")):
             if name not in cols:
                 self.db.execute(f"ALTER TABLE hosts ADD COLUMN {name} {ddl}")
+        self.db.execute("CREATE INDEX IF NOT EXISTS idx_mac_table_mac ON mac_table(mac)")
+        self.db.execute("CREATE INDEX IF NOT EXISTS idx_host_addresses_bmc ON host_addresses(bmc_ip)")
         self.db.commit()
+        self._last_prune = 0.0
         try:  # в базе лежат пароли BMC
             os.chmod(path, 0o600)
         except OSError:
@@ -111,6 +259,8 @@ class Storage:
                 """SELECT h.*, c.username AS bmc_user, (c.ip IS NOT NULL) AS has_creds
                    FROM hosts h LEFT JOIN creds c ON c.ip = h.ip"""
             ).fetchall()
+            addr_rows = self._all_addresses_locked()
+            links = self._all_links_locked()
         out = []
         for r in rows:
             d = dict(r)
@@ -118,9 +268,46 @@ class Storage:
             d.pop("warnings", None)
             d["info"] = json.loads(d["info"]) if d["info"] else None
             d["has_creds"] = bool(d["has_creds"])
+            d["addresses"] = addr_rows.get(d["ip"], [])
+            d["links"] = links.get(d["ip"], [])
             out.append(d)
         out.sort(key=lambda h: _ip_key(h["ip"]))
         return out
+
+    def _all_addresses_locked(self) -> dict[str, list[dict]]:
+        res: dict[str, list[dict]] = {}
+        seen: set[tuple] = set()
+        for r in self.db.execute("SELECT bmc_ip, role, ip, hostname, mac, source, first_seen, last_seen "
+                                 "FROM host_addresses ORDER BY role, source, id").fetchall():
+            d = dict(r)
+            bmc = d.pop("bmc_ip")
+            key = (bmc, d["role"], d["mac"]) if d.get("mac") else (bmc, d["role"], d["source"], d["ip"])
+            if key in seen:  # один и тот же MAC из ARP и Redfish показываем один раз
+                continue
+            seen.add(key)
+            res.setdefault(bmc, []).append(d)
+        return res
+
+    def _all_links_locked(self) -> dict[str, list[dict]]:
+        rows = self.db.execute(
+            """SELECT a.bmc_ip, a.role AS addr_role, a.mac AS addr_mac, a.source, a.ip AS addr_ip,
+                      s.id AS switch_id, s.name AS switch_name, s.ip AS switch_ip, s.vendor AS switch_vendor,
+                      p.if_index, p.name AS port_name, p.alias AS port_alias, p.is_uplink, p.mac_count,
+                      p.oper_up, p.speed_mbps, m.vlan, MAX(m.seen_at) AS seen_at
+               FROM host_addresses a
+               JOIN mac_table m ON m.mac = a.mac
+               JOIN switch_ports p ON p.switch_id = m.switch_id AND p.if_index = m.if_index
+               JOIN switches s ON s.id = m.switch_id
+               WHERE a.mac IS NOT NULL AND a.mac != ''
+               GROUP BY a.bmc_ip, a.role, a.mac, s.id, p.if_index, m.vlan
+               ORDER BY p.is_uplink ASC, p.mac_count ASC, MAX(m.seen_at) DESC"""
+        ).fetchall()
+        res: dict[str, list[dict]] = {}
+        for r in rows:
+            d = dict(r)
+            bmc = d.pop("bmc_ip")
+            res.setdefault(bmc, []).append(d)
+        return res
 
     def set_meta(self, ip: str, name: str | None = None, note: str | None = None) -> bool:
         """Название и комментарий сервера; None — поле не менять."""
@@ -139,9 +326,280 @@ class Storage:
     def delete_host(self, ip: str) -> bool:
         with self._lock:
             self.db.execute("DELETE FROM creds WHERE ip=?", (ip,))
+            self.db.execute("DELETE FROM host_addresses WHERE bmc_ip=?", (ip,))
             cur = self.db.execute("DELETE FROM hosts WHERE ip=?", (ip,))
             self.db.commit()
             return cur.rowcount > 0
+
+    # --- сетевая адресация серверов (host IPv4) и MAC ---
+
+    def set_host_network(self, bmc_ip: str, fields: dict, source: str = "manual") -> str | None:
+        """Задаёт вручную сеть сервера (IP/маску/шлюз/DNS/hostname). Возвращает текст ошибки или None."""
+        try:
+            clean = validate_host_network(fields)
+        except ValueError as e:
+            return str(e)
+        now = time.time()
+        with self._lock:
+            if not self.db.execute("SELECT 1 FROM hosts WHERE ip=?", (bmc_ip,)).fetchone():
+                return "Хост не найден"
+            if clean["host_ip"]:
+                conflict = self.db.execute(
+                    "SELECT ip FROM hosts WHERE host_ip=? AND ip != ?", (clean["host_ip"], bmc_ip)
+                ).fetchone()
+                if conflict:
+                    return f"IP {clean['host_ip']} уже назначен серверу {conflict['ip']}"
+                bmc_conflict = self.db.execute(
+                    "SELECT ip FROM hosts WHERE ip=? AND ip != ?", (clean["host_ip"], bmc_ip)
+                ).fetchone()
+                if bmc_conflict:
+                    return f"IP {clean['host_ip']} — это адрес BMC {bmc_conflict['ip']}"
+            self.db.execute(
+                "UPDATE hosts SET host_ip=?, host_mask=?, host_gw=?, host_dns=?, host_hostname=? WHERE ip=?",
+                (clean["host_ip"] or None, clean["host_mask"] or None, clean["host_gw"] or None,
+                 clean["host_dns"] or None, clean["host_hostname"] or None, bmc_ip),
+            )
+            self.db.execute("DELETE FROM host_addresses WHERE bmc_ip=? AND role='host'", (bmc_ip,))
+            if clean["host_ip"]:
+                self.db.execute(
+                    "INSERT INTO host_addresses (bmc_ip, role, ip, hostname, mac, source, first_seen, last_seen) "
+                    "VALUES (?, 'host', ?, ?, NULL, ?, ?, ?)",
+                    (bmc_ip, clean["host_ip"], clean["host_hostname"], source, now, now),
+                )
+            self.db.commit()
+        return None
+
+    def get_host_network(self, bmc_ip: str) -> dict:
+        with self._lock:
+            row = self.db.execute(
+                "SELECT host_ip, host_mask, host_gw, host_dns, host_hostname FROM hosts WHERE ip=?", (bmc_ip,)
+            ).fetchone()
+        if not row:
+            return {}
+        return {k: (row[k] or "") for k in ("host_ip", "host_mask", "host_gw", "host_dns", "host_hostname")}
+
+    def set_host_address(self, bmc_ip: str, role: str, mac: str, source: str,
+                         ip: str | None = None, hostname: str = "", replace: bool = True) -> None:
+        """Сохраняет найденный MAC (хостового NIC или BMC) для сервера."""
+        mac = norm_mac(mac)
+        if not mac:
+            return
+        now = time.time()
+        with self._lock:
+            if role != "host" or replace:
+                self.db.execute(
+                    "DELETE FROM host_addresses WHERE bmc_ip=? AND role=? AND source=? AND mac IS NOT NULL "
+                    "AND mac != ?", (bmc_ip, role, source, mac))
+            row = self.db.execute(
+                "SELECT id FROM host_addresses WHERE bmc_ip=? AND role=? AND source=? AND mac IS ?",
+                (bmc_ip, role, source, mac),
+            ).fetchone()
+            if row:
+                self.db.execute(
+                    "UPDATE host_addresses SET ip=COALESCE(?, ip), hostname=CASE WHEN ?!='' THEN ? ELSE hostname END, "
+                    "last_seen=? WHERE id=?",
+                    (ip, hostname, hostname, now, row["id"]),
+                )
+            else:
+                self.db.execute(
+                    "INSERT INTO host_addresses (bmc_ip, role, ip, hostname, mac, source, first_seen, last_seen) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    (bmc_ip, role, ip, hostname, mac, source, now, now),
+                )
+            self.db.commit()
+
+    def clear_host_addresses(self, bmc_ip: str, role: str, source: str) -> None:
+        with self._lock:
+            self.db.execute(
+                "DELETE FROM host_addresses WHERE bmc_ip=? AND role=? AND source=?", (bmc_ip, role, source))
+            self.db.commit()
+
+    def hosts_with_host_ip(self) -> list[dict]:
+        with self._lock:
+            rows = self.db.execute(
+                "SELECT ip, mac, host_ip, host_hostname, name FROM hosts WHERE host_ip IS NOT NULL AND host_ip != ''"
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    # --- коммутаторы ---
+
+    def add_switch(self, data: dict) -> tuple[bool, str, int | None]:
+        ip = str(data.get("ip") or "").strip()
+        try:
+            ip = str(ipaddress.IPv4Address(ip))
+        except ValueError:
+            return False, "Нужен IPv4-адрес коммутатора", None
+        name = str(data.get("name") or "").strip()[:100]
+        version = str(data.get("snmp_version") or "2c").lower().replace("v", "")
+        if version not in ("2c", "1", "3"):
+            return False, "SNMP-версия: 2c или 3", None
+        version = "2c" if version == "1" else version
+        auth_proto = str(data.get("snmp_auth_proto") or "SHA").upper()
+        priv_proto = str(data.get("snmp_priv_proto") or "AES").upper()
+        if auth_proto not in SNMP_AUTH_PROTOS:
+            return False, "SNMPv3 auth-протокол: " + ", ".join(SNMP_AUTH_PROTOS), None
+        if priv_proto not in SNMP_PRIV_PROTOS:
+            return False, "SNMPv3 priv-протокол: " + ", ".join(SNMP_PRIV_PROTOS), None
+        for field in ("snmp_user", "snmp_auth_pass", "snmp_priv_pass", "community"):
+            if any(ch in str(data.get(field) or "") for ch in ("\n", "\r", "\x00")):
+                return False, "Недопустимые символы в учётных данных SNMP", None
+        with self._lock:
+            if self.db.execute("SELECT 1 FROM switches WHERE ip=?", (ip,)).fetchone():
+                return False, "Коммутатор с таким IP уже добавлен", None
+            cur = self.db.execute(
+                """INSERT INTO switches (ip, name, community, snmp_version, snmp_user,
+                       snmp_auth_proto, snmp_auth_pass, snmp_priv_proto, snmp_priv_pass, created)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (ip, name, str(data.get("community") or "")[:128], version,
+                 str(data.get("snmp_user") or "")[:128], auth_proto,
+                 str(data.get("snmp_auth_pass") or "")[:256], priv_proto,
+                 str(data.get("snmp_priv_pass") or "")[:256], time.time()),
+            )
+            self.db.commit()
+            return True, "Коммутатор добавлен", cur.lastrowid
+
+    def delete_switch(self, switch_id: int) -> bool:
+        with self._lock:
+            for table in ("mac_table", "switch_ports", "port_counters"):
+                self.db.execute(f"DELETE FROM {table} WHERE switch_id=?", (switch_id,))
+            cur = self.db.execute("DELETE FROM switches WHERE id=?", (switch_id,))
+            self.db.commit()
+            return cur.rowcount > 0
+
+    def get_switch(self, switch_id: int, secrets: bool = True) -> dict | None:
+        with self._lock:
+            r = self.db.execute("SELECT * FROM switches WHERE id=?", (switch_id,)).fetchone()
+        if not r:
+            return None
+        d = dict(r)
+        if not secrets:
+            d.pop("community", None)
+            d.pop("snmp_auth_pass", None)
+            d.pop("snmp_priv_pass", None)
+        return d
+
+    def switches(self) -> list[dict]:
+        with self._lock:
+            rows = self.db.execute(
+                """SELECT s.id, s.ip, s.name, s.vendor, s.model, s.serial, s.os_version, s.sys_name,
+                          s.snmp_version, s.snmp_user, s.snmp_auth_proto, s.snmp_priv_proto,
+                          s.enabled, s.last_seen, s.last_error, s.created,
+                          (SELECT COUNT(*) FROM switch_ports p WHERE p.switch_id=s.id) AS ports_total,
+                          (SELECT COUNT(*) FROM switch_ports p WHERE p.switch_id=s.id AND p.oper_up=1) AS ports_up,
+                          (SELECT COUNT(*) FROM switch_ports p WHERE p.switch_id=s.id AND p.is_uplink=1) AS uplinks,
+                          (SELECT COUNT(*) FROM mac_table m WHERE m.switch_id=s.id) AS mac_count
+                   FROM switches s ORDER BY s.id"""
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def save_switch_poll(self, switch_id: int, data: dict) -> None:
+        now = time.time()
+        ports = data.get("ports") or []
+        fdb = data.get("fdb") or []
+        with self._lock:
+            try:
+                self.db.execute(
+                    """UPDATE switches SET vendor=?, model=?, serial=?, os_version=?, sys_name=?,
+                              last_seen=?, last_error=NULL WHERE id=?""",
+                    (data.get("vendor", ""), data.get("model", ""), data.get("serial", ""),
+                     data.get("os_version", ""), data.get("sys_name", ""), now, switch_id),
+                )
+                seen_idx = set()
+                for p in ports:
+                    seen_idx.add(p["if_index"])
+                    self.db.execute(
+                        """INSERT INTO switch_ports (switch_id, if_index, name, alias, speed_mbps, admin_up, oper_up,
+                               mac, is_uplink, mac_count, fdb_vlans, in_octets, out_octets, in_errors, out_errors,
+                               in_discards, out_discards, continuity, updated_at)
+                           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                           ON CONFLICT(switch_id, if_index) DO UPDATE SET
+                             name=excluded.name, alias=excluded.alias, speed_mbps=excluded.speed_mbps,
+                             admin_up=excluded.admin_up, oper_up=excluded.oper_up, mac=excluded.mac,
+                             is_uplink=excluded.is_uplink, mac_count=excluded.mac_count,
+                             fdb_vlans=excluded.fdb_vlans, in_octets=excluded.in_octets,
+                             out_octets=excluded.out_octets, in_errors=excluded.in_errors,
+                             out_errors=excluded.out_errors, in_discards=excluded.in_discards,
+                             out_discards=excluded.out_discards, continuity=excluded.continuity,
+                             updated_at=excluded.updated_at""",
+                        (switch_id, p["if_index"], p.get("name", ""), p.get("alias", ""),
+                         p.get("speed_mbps", 0), int(bool(p.get("admin_up", True))), int(bool(p.get("oper_up"))),
+                         p.get("mac"), int(bool(p.get("is_uplink"))), p.get("mac_count", 0),
+                         json.dumps(p.get("fdb_vlans") or []), p.get("in_octets", 0), p.get("out_octets", 0),
+                         p.get("in_errors", 0), p.get("out_errors", 0), p.get("in_discards", 0),
+                         p.get("out_discards", 0), p.get("continuity", 0), now),
+                    )
+                    self.db.execute(
+                        """INSERT INTO port_counters (ts, switch_id, if_index, in_octets, out_octets,
+                               in_errors, out_errors, in_discards, out_discards, oper_up, speed_mbps)
+                           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        (now, switch_id, p["if_index"], p.get("in_octets", 0), p.get("out_octets", 0),
+                         p.get("in_errors", 0), p.get("out_errors", 0), p.get("in_discards", 0),
+                         p.get("out_discards", 0), int(bool(p.get("oper_up"))), p.get("speed_mbps", 0)),
+                    )
+                if seen_idx:
+                    marks = ",".join("?" * len(seen_idx))
+                    self.db.execute(
+                        f"DELETE FROM switch_ports WHERE switch_id=? AND if_index NOT IN ({marks})",
+                        (switch_id, *sorted(seen_idx)),
+                    )
+                else:
+                    self.db.execute("DELETE FROM switch_ports WHERE switch_id=?", (switch_id,))
+                self.db.execute("DELETE FROM mac_table WHERE switch_id=?", (switch_id,))
+                self.db.executemany(
+                    "INSERT OR REPLACE INTO mac_table (switch_id, if_index, vlan, mac, seen_at) VALUES (?, ?, ?, ?, ?)",
+                    [(switch_id, r["if_index"], r.get("vlan", 0), r["mac"], now) for r in fdb if r.get("mac")],
+                )
+                if now - self._last_prune > 3600:
+                    self.db.execute("DELETE FROM port_counters WHERE ts < ?", (now - 30 * 86400,))
+                    self._last_prune = now
+                self.db.commit()
+            except Exception:
+                self.db.rollback()
+                raise
+
+    def set_switch_error(self, switch_id: int, error: str) -> None:
+        with self._lock:
+            self.db.execute("UPDATE switches SET last_error=? WHERE id=?", (error[:500], switch_id))
+            self.db.commit()
+
+    def switch_ports(self, switch_id: int) -> list[dict]:
+        with self._lock:
+            rows = self.db.execute(
+                "SELECT * FROM switch_ports WHERE switch_id=? ORDER BY if_index", (switch_id,)
+            ).fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            d["fdb_vlans"] = json.loads(d.get("fdb_vlans") or "[]")
+            out.append(d)
+        return out
+
+    def switch_fdb(self, switch_id: int, limit: int = 2000) -> list[dict]:
+        with self._lock:
+            rows = self.db.execute(
+                """SELECT m.mac, m.vlan, m.if_index, m.seen_at, p.name AS port_name, p.alias AS port_alias,
+                          p.is_uplink
+                   FROM mac_table m LEFT JOIN switch_ports p
+                     ON p.switch_id=m.switch_id AND p.if_index=m.if_index
+                   WHERE m.switch_id=? ORDER BY m.if_index, m.vlan, m.mac LIMIT ?""",
+                (switch_id, limit),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def mac_lookup(self, mac: str) -> list[dict]:
+        mac = norm_mac(mac)
+        if not mac:
+            return []
+        with self._lock:
+            rows = self.db.execute(
+                """SELECT s.id AS switch_id, s.name AS switch_name, s.ip AS switch_ip, p.if_index,
+                          p.name AS port_name, p.alias AS port_alias, p.is_uplink, m.vlan, m.seen_at
+                   FROM mac_table m JOIN switches s ON s.id=m.switch_id
+                   LEFT JOIN switch_ports p ON p.switch_id=m.switch_id AND p.if_index=m.if_index
+                   WHERE m.mac=? ORDER BY p.is_uplink ASC, m.seen_at DESC""",
+                (mac,),
+            ).fetchall()
+        return [dict(r) for r in rows]
 
     def host_exists(self, ip: str) -> bool:
         with self._lock:
