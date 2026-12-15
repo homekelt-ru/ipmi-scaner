@@ -160,6 +160,32 @@
   .bmcbtn { min-width: 108px; }
   .hw div.m { margin-top: 1px; }
   .hw .sub { line-height: 1.35; }
+  /* --- окно коммутатора --- */
+  #swDlg { width: min(1120px, 96vw); max-height: 92vh; padding: 16px 18px; overflow: hidden; }
+  #swDlg[open] { display: flex; flex-direction: column; }
+  #swDlg .dlg-head { margin-bottom: 8px; flex: none; }
+  #swDlgBody { min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+  .sw-sum { display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; margin-bottom: 10px; font-size: 12px; color: var(--muted); }
+  .sw-sum .pill { height: 21px; }
+  .sw-tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--line); margin-bottom: 8px; flex: none; }
+  .sw-tabs button { background: none; border: none; border-bottom: 2px solid transparent; border-radius: 0; color: var(--muted); padding: 7px 12px; margin-bottom: -1px; font-size: 13px; }
+  .sw-tabs button.on { color: var(--accent); border-bottom-color: var(--accent); font-weight: 600; }
+  .sw-tools { display: flex; gap: 10px; align-items: center; margin-bottom: 6px; flex: none; }
+  .sw-tools input { flex: 0 1 320px; padding: 6px 9px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--text); font: inherit; font-size: 12.5px; }
+  .sw-scroll { overflow: auto; border: 1px solid var(--line); border-radius: 8px; max-height: 58vh; }
+  .sw-table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 12.5px; }
+  .sw-table th { position: sticky; top: 0; z-index: 1; background: color-mix(in srgb, var(--chip) 70%, var(--panel)); padding: 7px 9px; font-size: 10.5px; letter-spacing: .04em; white-space: nowrap; cursor: default; border-bottom: 1px solid var(--line); }
+  .sw-table td { padding: 6px 9px; border-bottom: 1px solid var(--line); vertical-align: middle; white-space: nowrap; font-size: 12.5px; }
+  .sw-table tbody tr:last-child td { border-bottom: none; }
+  .sw-table tbody tr:hover td { background: color-mix(in srgb, var(--accent) 4%, transparent); }
+  .sw-table .num { text-align: right; font-variant-numeric: tabular-nums; color: var(--muted); }
+  .sw-table .num.on { color: var(--text); font-weight: 600; }
+  .sw-table .portcell b { font-size: 13px; }
+  .sw-table .portcell .sub { font-size: 11px; line-height: 1.25; max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
+  .sw-table .mono { font-size: 12.5px; }
+  .sw-table .vlan { color: var(--muted); }
+  .sw-table .pill { height: 19px; padding: 0 7px; font-size: 11px; }
+  .sw-empty { padding: 22px; text-align: center; color: var(--muted); font-size: 13px; }
 </style>
 </head>
 <body>
@@ -787,31 +813,90 @@ $("#swRows").addEventListener("click", async e => {
   }
 });
 async function openSwPorts(id) {
-  $("#swDlgTitle").textContent = "Порты коммутатора"; $("#swDlgBody").textContent = "Загрузка…"; $("#swDlg").showModal();
+  $("#swDlgTitle").textContent = "Коммутатор"; $("#swDlgBody").innerHTML = '<div class="sw-empty">Загрузка…</div>'; $("#swDlg").showModal();
   const r = await api("/api/switch_ports?id=" + id);
-  if (r.error) { $("#swDlgBody").innerHTML = `<span class="bad">${esc(r.error)}</span>`; return; }
+  if (r.error) { $("#swDlgBody").innerHTML = `<div class="sw-empty bad">${esc(r.error)}</div>`; return; }
   const s = r.switch;
-  $("#swDlgTitle").textContent = `${s.name || s.sys_name || s.ip} — ${s.ip}`;
   const ports = r.ports || [], fdb = r.fdb || [];
+  const model = s.model || "";
+  const modelShort = s.vendor && model.toLowerCase().startsWith(s.vendor.toLowerCase())
+    ? model.slice(s.vendor.length).trim() : model;
+  const upCount = ports.filter(p => p.oper_up).length;
+  const uplinkCount = ports.filter(p => p.is_uplink).length;
+  const title = s.name || s.sys_name || s.ip;
+  $("#swDlgTitle").textContent = `${title} — ${s.ip}`;
+  const portRows = ports.map(p => {
+    const alias = p.alias || p.name;
+    const errs = (p.in_errors || 0) + (p.out_errors || 0);
+    const traffic = `${fmtBytes(p.in_octets)} / ${fmtBytes(p.out_octets)}`;
+    return `<tr>
+      <td class="portcell"><b>${esc(p.name)}</b>${p.is_uplink ? ' <span class="pill warn">магистраль</span>' : ""}${alias && alias !== p.name ? `<div class="sub" title="${esc(alias)}">${esc(alias)}</div>` : ""}</td>
+      <td><span class="pill ${p.oper_up ? "ok" : "off"}">${p.oper_up ? "up" : "down"}</span></td>
+      <td class="num">${p.speed_mbps ? esc(p.speed_mbps) + " Мбит/с" : "—"}</td>
+      <td class="num ${p.mac_count ? "on" : ""}">${p.mac_count || "—"}</td>
+      <td class="num" title="Всего принято / передано с момента загрузки коммутатора">${traffic}</td>
+      <td class="num ${errs ? "on" : ""}">${errs ? `<span class="${errs ? "warn" : ""}">${p.in_errors || 0} / ${p.out_errors || 0}</span>` : "—"}</td>
+    </tr>`;
+  }).join("");
+  const fdbRows = fdb.map(f => `<tr>
+      <td class="mono">${esc(f.mac)}</td>
+      <td class="num vlan">${f.vlan || "—"}</td>
+      <td>${esc(f.port_name || "#" + f.if_index)}${f.is_uplink ? ' <span class="pill warn">магистраль</span>' : ""}</td>
+    </tr>`).join("");
   $("#swDlgBody").innerHTML = `
-    <div class="sub" style="margin-bottom:8px">${esc(s.vendor || "")} ${esc(s.model || "")} ${esc(s.os_version ? "· " + s.os_version : "")}</div>
-    <div class="table-wrap" style="max-height:45vh;overflow:auto;margin-bottom:12px"><table>
-      <thead><tr><th>Порт</th><th>Имя</th><th>Линк</th><th>Скорость</th><th>MAC</th><th>Вход / выход</th><th>Ошибки</th></tr></thead>
-      <tbody>${ports.map(p => `<tr>
-        <td class="mono">${p.if_index}</td>
-        <td class="wrapc">${esc(p.name)}${p.alias ? `<div class="sub">${esc(p.alias)}</div>` : ""}${p.is_uplink ? ' <span class="pill warn">магистраль</span>' : ""}</td>
-        <td><span class="pill ${p.oper_up ? "ok" : "off"}">${p.oper_up ? "up" : "down"}</span></td>
-        <td>${p.speed_mbps ? esc(p.speed_mbps) + " Мбит/с" : "—"}</td>
-        <td>${p.mac_count}</td>
-        <td title="всего счётчики">${fmtBytes(p.in_octets)} / ${fmtBytes(p.out_octets)}</td>
-        <td class="wrapc">${p.in_errors + p.out_errors ? `<span class="warn">${p.in_errors} / ${p.out_errors}</span>` : "0"}</td>
-      </tr>`).join("") || '<tr><td colspan="7" class="muted">Нет портов (коммутатор ещё не опрашивался).</td></tr>'}</tbody>
-    </table></div>
-    <b>MAC-таблица</b> <span class="muted">(первые ${fdb.length})</span>
-    <div class="table-wrap" style="max-height:30vh;overflow:auto;margin-top:6px"><table>
-      <thead><tr><th>MAC</th><th>VLAN</th><th>Порт</th></tr></thead>
-      <tbody>${fdb.map(f => `<tr><td class="mono">${esc(f.mac)}</td><td>${f.vlan || "—"}</td><td>${esc(f.port_name || f.if_index)}${f.is_uplink ? ' <span class="pill warn">магистраль</span>' : ""}</td></tr>`).join("") || '<tr><td colspan="3" class="muted">MAC-таблица пуста.</td></tr>'}</tbody>
-    </table></div>`;
+    <div class="sw-sum">
+      <span>${esc([s.vendor ? (s.vendor === modelShort ? s.vendor : s.vendor + " " + modelShort) : modelShort, s.os_version].filter(Boolean).join(" · "))}</span>
+      <span class="pill ok">порты up ${upCount} / ${ports.length}</span>
+      <span class="pill">MAC ${s.mac_count ?? fdb.length}</span>
+      ${uplinkCount ? `<span class="pill warn">магистралей ${uplinkCount}</span>` : ""}
+      <span class="muted">обновлено: ${s.last_seen ? esc(ago(s.last_seen)) : "—"}</span>
+    </div>
+    <div class="sw-tabs" role="tablist">
+      <button data-swtab="ports" class="on">Порты · ${ports.length}</button>
+      <button data-swtab="fdb">MAC-таблица · ${s.mac_count ?? fdb.length}</button>
+    </div>
+    <div id="swPanePorts" class="sw-pane">
+      <div class="sw-scroll">
+        <table class="sw-table">
+          <thead><tr><th>Порт</th><th>Линк</th><th style="text-align:right">Скорость</th><th style="text-align:right">MAC на порту</th><th style="text-align:right">Трафик вход / выход, всего</th><th style="text-align:right">Ошибки вход / выход</th></tr></thead>
+          <tbody>${portRows || '<tr><td colspan="6"><div class="sw-empty">Нет портов (коммутатор ещё не опрашивался).</div></td></tr>'}</tbody>
+        </table>
+      </div>
+    </div>
+    <div id="swPaneFdb" class="sw-pane" hidden>
+      <div class="sw-tools"><input type="text" id="swFdbQ" placeholder="Поиск: MAC, VLAN или порт…" autocomplete="off" spellcheck="false"></div>
+      <div class="sw-scroll">
+        <table class="sw-table">
+          <thead><tr><th>MAC-адрес</th><th style="text-align:right">VLAN</th><th>Порт</th></tr></thead>
+          <tbody id="swFdbRows">${fdbRows || '<tr><td colspan="3"><div class="sw-empty">MAC-таблица пуста.</div></td></tr>'}</tbody>
+        </table>
+      </div>
+      ${fdb.length >= 500 ? '<div class="muted" style="font-size:11px;margin-top:6px">Показаны первые 500 записей.</div>' : ""}
+    </div>`;
+  const panes = { ports: $("#swPanePorts"), fdb: $("#swPaneFdb") };
+  $("#swDlgBody").querySelectorAll(".sw-tabs button").forEach(b => b.onclick = () => {
+    $("#swDlgBody").querySelectorAll(".sw-tabs button").forEach(x => x.classList.toggle("on", x === b));
+    for (const [k, el] of Object.entries(panes)) el.hidden = k !== b.dataset.swtab;
+  });
+  const fq = $("#swFdbQ");
+  if (fq) fq.oninput = () => {
+    const q = fq.value.trim().toLowerCase();
+    const rows = $("#swFdbRows").querySelectorAll("tr");
+    if (!fdb.length) return;
+    let shown = 0;
+    rows.forEach(tr => {
+      const ok = !q || tr.textContent.toLowerCase().includes(q);
+      tr.hidden = !ok; if (ok) shown++;
+    });
+    if (q && !shown) {
+      if (!$("#swFdbRows .sw-empty")) {
+        const tr = document.createElement("tr");
+        tr.className = "fdb-nomatch";
+        tr.innerHTML = '<td colspan="3"><div class="sw-empty">Ничего не найдено.</div></td>';
+        $("#swFdbRows").appendChild(tr);
+      }
+    } else $("#swFdbRows").querySelector(".fdb-nomatch")?.closest("tr")?.remove();
+  };
 }
 $("#swDlgClose").onclick = () => $("#swDlg").close();
 
