@@ -7,6 +7,7 @@ import time
 import unittest
 from base64 import b64encode
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -111,6 +112,7 @@ class RedfishTest(unittest.TestCase):
         self.assertEqual(r["system"]["memory_gib"], 128)
         self.assertEqual(r["bmc"]["firmware"], "1.73.06")
         self.assertEqual(r["power_watts"], 212)
+        self.assertEqual(r["power_source"], "Redfish")
         self.assertEqual([s["name"] for s in r["sensors"]], ["CPU1 Temp", "FAN1"])
 
     def test_wrong_password_single_attempt(self):
@@ -214,6 +216,55 @@ class HardwareFallbackTest(unittest.TestCase):
         self.assertEqual(r["cpu_count"], 2)
         self.assertIn("E5-2680 v4", r["cpu_model"])
         self.assertEqual(r["memory_gib"], 128)
+
+
+@mock.patch("shutil.which", return_value="/usr/bin/ipmitool")
+@mock.patch.object(bmc, "_ipmitool")
+class PowerTest(unittest.TestCase):
+    dcmi = ("    Instantaneous power reading:              137 Watts\n"
+            "    Average power reading over sample period: 150 Watts\n"
+            "    Power reading state is:                   activated\n")
+
+    def setUp(self):
+        self.tree = {**TREE, "/redfish/v1/Chassis/1/Power": {"PowerControl": [{"PowerConsumedWatts": None}]}}
+        rf = mock.patch.object(bmc, "_rf_get", side_effect=lambda host, path, *_: self.tree[path])
+        self.rf = rf.start()
+        self.addCleanup(rf.stop)
+
+    def test_environment_metrics_zero_skips_ipmi(self, run, which):
+        self.tree["/redfish/v1/Chassis/1"] = {"EnvironmentMetrics": {"@odata.id": "/metrics"}}
+        self.tree["/metrics"] = {"PowerWatts": {"Reading": 0}}
+        info = bmc.collect("test", USER, PWD)
+        self.assertEqual((info["power_watts"], info["power_source"]), (0, "Redfish"))
+        run.assert_not_called()
+
+    def test_dcmi_supplements_redfish(self, run, which):
+        run.return_value = (0, self.dcmi, "")
+        info = bmc.collect("test", USER, PWD, timeout=3)
+        self.assertEqual((info["power_watts"], info["power_source"]), (137, "DCMI"))
+        self.assertEqual(info["system"]["model"], "X11DPU")
+        run.assert_called_once_with("test", USER, PWD, ["dcmi", "power", "reading"], 3)
+
+    def test_no_retry_after_ipmi_failure(self, run, which):
+        run.return_value = (1, "", "RAKP 2 HMAC is invalid")
+        info = bmc.collect("test", USER, PWD)
+        self.assertEqual(info["source"], "redfish")
+        self.assertIsNone(info["power_watts"])
+        self.assertEqual(run.call_count, 1)
+
+    def test_inactive_dcmi_and_individual_components_are_not_server_power(self, run, which):
+        run.side_effect = [(0, self.dcmi.replace("activated", "deactivated"), ""),
+                           (0, "CPU Power | 25 Watts | ok\nPS1 Pwr | 100 Watts | ok\n", "")]
+        self.assertIsNone(bmc.collect("test", USER, PWD)["power_watts"])
+
+    def test_ipmi_only_reuses_sdr_when_dcmi_unsupported(self, run, which):
+        self.rf.side_effect = bmc.Unavailable("no Redfish")
+        replies = {"sdr": (0, "PS1 Pwr | 100 Watts | ok\nSystem Power | 215.5 Watts | ok\n", ""),
+                   "dcmi": (1, "", "DCMI request failed because: Invalid command (c1)")}
+        run.side_effect = lambda host, user, pwd, args, timeout: replies.get(args[0], (0, "", ""))
+        info = bmc.collect("test", USER, PWD)
+        self.assertEqual((info["power_watts"], info["power_source"]), (215.5, "IPMI SDR"))
+        self.assertEqual([call.args[3][0] for call in run.call_args_list].count("sdr"), 1)
 
 
 class IpmitoolParseTest(unittest.TestCase):

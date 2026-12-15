@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import math
 import os
 import re
 import shutil
@@ -135,6 +136,35 @@ def _best_effort(fn):
         return {}
 
 
+def _watts(value) -> int | float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        return None
+    try:
+        n = float(value)
+    except (ValueError, OverflowError):
+        return None
+    if not math.isfinite(n) or n < 0:
+        return None
+    return int(n) if n.is_integer() else n
+
+
+def _redfish_power(get, chassis: dict) -> int | float | None:
+    path = _link(chassis, "Power")
+    if path:
+        controls = _best_effort(lambda: get(path)).get("PowerControl")
+        # Первый элемент — сводка шасси, остальные могут относиться к отдельным узлам.
+        if isinstance(controls, list) and controls and isinstance(controls[0], dict):
+            watts = _watts(controls[0].get("PowerConsumedWatts"))
+            if watts is not None:
+                return watts
+    path = _link(chassis, "EnvironmentMetrics")
+    if path:
+        metric = _best_effort(lambda: get(path)).get("PowerWatts")
+        if isinstance(metric, dict):
+            return _watts(metric.get("Reading"))
+    return None
+
+
 def collect_redfish(host: str, username: str, password: str, timeout: float, get=None) -> dict:
     auth = "Basic " + base64.b64encode(f"{username}:{password}".encode()).decode()
     get = get or (lambda p: _rf_get(host, p, auth, timeout))
@@ -146,7 +176,6 @@ def collect_redfish(host: str, username: str, password: str, timeout: float, get
     m = _best_effort(lambda: _first_member(get, _link(root, "Managers") or "/redfish/v1/Managers"))
     c = _best_effort(lambda: _first_member(get, _link(root, "Chassis") or "/redfish/v1/Chassis"))
     thermal = _best_effort(lambda: get(_link(c, "Thermal"))) if _link(c, "Thermal") else {}
-    power = _best_effort(lambda: get(_link(c, "Power"))) if _link(c, "Power") else {}
 
     ps = s.get("ProcessorSummary") or {}
     ms = s.get("MemorySummary") or {}
@@ -186,14 +215,14 @@ def collect_redfish(host: str, username: str, password: str, timeout: float, get
             unit = {"RPM": "RPM", "Percent": "%"}.get(f.get("ReadingUnits"), f.get("ReadingUnits") or "")
             sensors.append({"name": f.get("Name") or f.get("FanName"), "value": f["Reading"], "unit": unit,
                             "status": (f.get("Status") or {}).get("Health")})
-    pc = power.get("PowerControl")
-    pc = pc[0] if isinstance(pc, list) and pc and isinstance(pc[0], dict) else {}
+    watts = _redfish_power(get, c)
     return {
         "source": "redfish",
         "collected": time.time(),
         "system": system,
         "bmc": {"firmware": m.get("FirmwareVersion"), "model": m.get("Model")},
-        "power_watts": pc.get("PowerConsumedWatts"),
+        "power_watts": watts,
+        "power_source": "Redfish" if watts is not None else None,
         "sensors": sensors[:MAX_SENSORS],
     }
 
@@ -245,6 +274,51 @@ def parse_sdr(text: str) -> list[dict]:
     return sensors
 
 
+def parse_dcmi_power(text: str) -> int | None:
+    """Мгновенная мощность, без среднего за период и неактивных измерений."""
+    state = re.search(r"^\s*Power reading state is:\s*(\S+)", text, re.I | re.M)
+    if state and state[1].lower() != "activated":
+        return None
+    match = re.search(r"^\s*Instantaneous power reading:\s*(\d{1,5})\s*Watts?\s*$", text, re.I | re.M)
+    if match and int(match[1]) < 0xffff:
+        return int(match[1])
+    return None
+
+
+_SYSTEM_POWER_SENSORS = {
+    "power", "system power", "sys power", "system pwr", "sys pwr", "system level",
+    "total power", "total pwr", "chassis power", "server power", "input power",
+    "power consumption", "pwr consumption", "power consumed", "power draw",
+}
+
+
+def _ipmi_power(host: str, username: str, password: str, timeout: float,
+                sensors: list[dict] | None = None) -> tuple[int | float | None, str | None]:
+    try:
+        rc, out, err = _ipmitool(host, username, password, ["dcmi", "power", "reading"], timeout)
+        watts = parse_dcmi_power(out) if rc == 0 else None
+        if watts is not None:
+            return watts, "DCMI"
+        # После Redfish запрашиваем SDR только если BMC ответил на команду IPMI.
+        if sensors is None:
+            if rc and not re.search(r"DCMI request failed because:|invalid command|not supported|unsupported command", err, re.I):
+                return None, None
+            rc, out, _ = _ipmitool(host, username, password, ["sdr", "list"], timeout)
+            sensors = parse_sdr(out) if not rc else []
+    except (OSError, UnicodeError):
+        # Недоступность дополнительного источника не отменяет сбор инвентаризации.
+        pass
+    # Не подменяем мощность сервера показаниями отдельного БП или CPU.
+    for sensor in sensors or []:
+        if sensor["unit"].lower() not in ("w", "watt", "watts"):
+            continue
+        if sensor["name"].lower() in _SYSTEM_POWER_SENSORS:
+            watts = _watts(sensor["value"])
+            if watts is not None:
+                return watts, "IPMI SDR"
+    return None, None
+
+
 def collect_ipmitool(host: str, username: str, password: str, timeout: float) -> dict:
     rc, out, err = _ipmitool(host, username, password, ["mc", "info"], timeout)
     if rc != 0:
@@ -261,8 +335,7 @@ def collect_ipmitool(host: str, username: str, password: str, timeout: float) ->
     chassis = parse_kv(run(["chassis", "status"]))
     sensors = parse_sdr(run(["sdr", "list"]))
     power = chassis.get("System Power")
-    watts = next((s["value"] for s in sensors
-                  if s["unit"].lower().startswith("watt") and re.search(r"pwr|power", s["name"], re.I)), None)
+    watts, power_source = _ipmi_power(host, username, password, timeout, sensors)
     return {
         "source": "ipmitool",
         "collected": time.time(),
@@ -276,6 +349,7 @@ def collect_ipmitool(host: str, username: str, password: str, timeout: float) ->
         },
         "bmc": {"firmware": mc.get("Firmware Revision"), "model": mc.get("Product ID")},
         "power_watts": watts,
+        "power_source": power_source,
         "sensors": sensors[:MAX_SENSORS],
     }
 
@@ -285,13 +359,17 @@ def collect_ipmitool(host: str, username: str, password: str, timeout: float) ->
 def collect(host: str, username: str, password: str, timeout: float = 15.0) -> dict:
     """Возвращает данные BMC либо {"error": "..."}; не бросает исключений."""
     try:
-        return collect_redfish(host, username, password, timeout)
+        info = collect_redfish(host, username, password, timeout)
     except AuthError:
         return {"error": "Неверный логин или пароль (Redfish)"}
     except Unavailable as e:
         rf_err = str(e)
     except Exception as e:  # некорректный ответ BMC и т.п.
         rf_err = f"{type(e).__name__}: {e}"
+    else:
+        if info["power_watts"] is None and shutil.which("ipmitool"):
+            info["power_watts"], info["power_source"] = _ipmi_power(host, username, password, timeout)
+        return info
     if not shutil.which("ipmitool"):
         return {"error": f"Redfish недоступен ({rf_err}), ipmitool не установлен"}
     try:

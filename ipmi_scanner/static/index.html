@@ -326,6 +326,7 @@ function hwLines(h) {
   const s = h.info?.system || {}, out = [];
   if (s.cpu_model) out.push((s.cpu_count ? s.cpu_count + " × " : "") + shortCpu(s.cpu_model));
   if (s.memory_gib) out.push("ОЗУ " + fmtGiB(s.memory_gib));
+  if (h.info?.power_watts != null) out.push(`${h.info.power_watts} Вт · ${fmtShort(h.info_at)}`);
   return out.map(x => `<div class="sub" title="${esc(x)}">${esc(x)}</div>`).join("");
 }
 
@@ -426,7 +427,8 @@ function renderDlg() {
       ["Имя хоста", s.hostname], ["Питание", s.power_state], ["Состояние", s.health], ["Прошивка BMC", b.firmware], ["BIOS", s.bios_version],
       ["Процессоры", s.cpu_model ? (s.cpu_count ? s.cpu_count + " × " : "") + shortCpu(s.cpu_model) : null],
       ["Ядра / потоки", s.cpu_cores ? s.cpu_cores + (s.cpu_threads ? " / " + s.cpu_threads : "") : null], ["Память", s.memory_gib ? fmtGiB(s.memory_gib) : null],
-      ["Потребление", i.power_watts != null ? i.power_watts + " Вт" : null]].filter(r => r[1] != null && r[1] !== "");
+      ["Потребление", i.power_watts != null ? `${i.power_watts} Вт${i.power_source ? " · " + i.power_source : ""}` : "Нет данных"]]
+      .filter(r => r[1] != null && r[1] !== "");
     html += '<table class="kv">' + rows.map(r => `<tr><td>${esc(r[0])}</td><td>${esc(r[1])}</td></tr>`).join("") + "</table>";
     if (i.sensors && i.sensors.length) html += '<div class="muted" style="margin-bottom:4px">Датчики</div><div class="sensors">' +
       i.sensors.map(x => `<span class="chip ${x.status && !["ok", "OK"].includes(x.status) ? "warn" : ""}">${esc(x.name)}: ${esc(x.value)} ${esc(x.unit)}</span>`).join("") + "</div>";
