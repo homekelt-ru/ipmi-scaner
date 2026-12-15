@@ -64,7 +64,7 @@ def validate(p: dict) -> dict:
     iface = ipaddress.IPv4Interface(f"{c['address']}/{c['netmask']}")
     if ipaddress.IPv4Address(c["gateway"]) not in iface.network:
         raise ValueError("Шлюз не входит в сеть адреса")
-    dns = [x for x in str(p.get("dns") or "").replace(",", " ").split() if x] or ["1.1.1.1"]
+    dns = str(p.get("dns") or "").replace(",", " ").split() or ["77.88.8.8", "77.88.8.1"]
     if len(dns) > 3:
         raise ValueError("DNS: не более трёх адресов")
     c["dns"] = [_ipv4(x, "DNS") for x in dns]

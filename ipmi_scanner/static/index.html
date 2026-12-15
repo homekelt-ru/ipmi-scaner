@@ -277,7 +277,7 @@
         <label class="f"><span>IP-адрес</span><input id="aiAddr" type="text" placeholder="192.168.1.10" autocomplete="off" spellcheck="false"></label>
         <label class="f"><span>Маска</span><input id="aiMask" type="text" value="255.255.255.0" autocomplete="off" spellcheck="false"></label>
         <label class="f"><span>Шлюз</span><input id="aiGw" type="text" placeholder="192.168.1.1" autocomplete="off" spellcheck="false"></label>
-        <label class="f"><span>DNS</span><input id="aiDns" type="text" placeholder="1.1.1.1 8.8.8.8" autocomplete="off" spellcheck="false"></label>
+        <label class="f"><span>DNS</span><input id="aiDns" type="text" value="77.88.8.8, 77.88.8.1" autocomplete="off" spellcheck="false"></label>
       </div>
     </fieldset>
     <fieldset><legend>Система</legend>
@@ -443,7 +443,10 @@ document.querySelector(".tabs").addEventListener("click", e => { const b = e.tar
 const AI_KEYS = { address: "#aiAddr", netmask: "#aiMask", gateway: "#aiGw", dns: "#aiDns", hostname: "#aiHost", disk: "#aiDisk", iface: "#aiIface", timezone: "#aiTz" };
 function aiRestore() {  // последние введённые сетевые параметры для этого BMC (без пароля)
   let saved = {}; try { saved = JSON.parse(localStorage.getItem("ai:" + dlgIp) || "{}"); } catch { }
-  for (const [k, sel] of Object.entries(AI_KEYS)) if (k in saved || k !== "netmask") $(sel).value = saved[k] ?? (k === "netmask" ? "255.255.255.0" : "");
+  for (const [k, sel] of Object.entries(AI_KEYS)) {
+    const field = $(sel);
+    field.value = saved[k] || field.defaultValue;
+  }
 }
 function aiSave() { try { localStorage.setItem("ai:" + dlgIp, JSON.stringify(Object.fromEntries(Object.entries(AI_KEYS).map(([k, sel]) => [k, $(sel).value.trim()])))); } catch { } }
 function showTunnel(r) {
