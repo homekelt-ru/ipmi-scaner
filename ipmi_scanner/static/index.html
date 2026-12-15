@@ -186,6 +186,25 @@
   .sw-table .vlan { color: var(--muted); }
   .sw-table .pill { height: 19px; padding: 0 7px; font-size: 11px; }
   .sw-empty { padding: 22px; text-align: center; color: var(--muted); font-size: 13px; }
+  /* --- панель коммутаторов --- */
+  .sw-panel { padding: 0; overflow: hidden; }
+  .sw-head { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; justify-content: space-between; padding: 12px 14px; border-bottom: 1px solid var(--line); }
+  .sw-head h3 { margin: 0; font-size: 14px; }
+  .sw-head .row { gap: 8px; }
+  .sw-msg { padding: 8px 14px 0; font-size: 13px; }
+  .sw-msg:empty { display: none; }
+  .sw-list { width: 100%; border-collapse: separate; border-spacing: 0; }
+  .sw-list th { text-align: left; padding: 9px 12px; border-bottom: 1px solid var(--line); background: color-mix(in srgb, var(--chip) 60%, var(--panel)); color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .04em; font-weight: 600; cursor: default; white-space: nowrap; }
+  .sw-list td { padding: 10px 12px; border-bottom: 1px solid var(--line); font-size: 13px; vertical-align: middle; }
+  .sw-list tbody tr:last-child td { border-bottom: none; }
+  .sw-list tbody tr:hover td { background: color-mix(in srgb, var(--accent) 5%, transparent); }
+  .sw-list .sub { font-size: 12px; line-height: 1.35; }
+  .sw-list .row { gap: 6px; }
+  .sw-name { font-weight: 600; font-size: 13.5px; }
+  .sw-status { font-size: 12px; }
+  #swAddDlg { width: min(640px, 96vw); }
+  #swAddDlg fieldset { margin-bottom: 12px; }
+  #swAddDlg .dlg-actions { margin-bottom: 0; }
 </style>
 </head>
 <body>
@@ -224,30 +243,18 @@
     </div>
   </section>
 
-  <section class="panel" id="swPanel">
-    <div class="libhead">
-      <b>Коммутаторы</b>
-      <span><button class="ghost sm" id="swPollAll">Опросить все</button></span>
-    </div>
-    <div id="swMsg" class="muted" style="min-height:1.4em;font-size:13px"></div>
-    <details style="margin-bottom:10px"><summary class="muted" style="cursor:pointer;margin-bottom:8px">Добавить коммутатор (Cisco, SNR, MikroTik и др. — по SNMP)</summary>
-      <div class="grid">
-        <label class="f"><span>IP-адрес</span><input id="swIp" type="text" placeholder="192.168.1.2" autocomplete="off" spellcheck="false"></label>
-        <label class="f"><span>Название</span><input id="swName" type="text" placeholder="коммутатор 1 этаж" autocomplete="off"></label>
-        <label class="f"><span>Версия SNMP</span><select id="swVer"><option value="2c">2c</option><option value="3">3</option></select></label>
-        <label class="f"><span>Community (v2c)</span><input id="swComm" type="text" placeholder="public" autocomplete="off" spellcheck="false"></label>
-        <label class="f"><span>SNMPv3 пользователь</span><input id="swUser" type="text" autocomplete="off" spellcheck="false"></label>
-        <label class="f"><span>SNMPv3 auth-протокол</span><select id="swAuthProto"><option>MD5</option><option selected>SHA</option><option>SHA-256</option><option>SHA-512</option></select></label>
-        <label class="f"><span>SNMPv3 priv-протокол</span><select id="swPrivProto"><option>DES</option><option selected>AES</option><option>AES-256</option></select></label>
-        <label class="f"><span>SNMPv3 auth-пароль</span><input id="swAuthPass" type="password" autocomplete="new-password"></label>
-        <label class="f"><span>SNMPv3 priv-пароль</span><input id="swPrivPass" type="password" autocomplete="new-password"></label>
+  <section class="panel sw-panel" id="swPanel">
+    <div class="sw-head">
+      <h3>Коммутаторы</h3>
+      <div class="row">
+        <button class="ghost sm" id="swPollAll">Опросить все</button>
+        <button class="sm" id="swAddBtn">Добавить коммутатор</button>
       </div>
-      <div class="dlg-actions" style="margin-top:10px"><button id="swAdd">Добавить</button></div>
-      <div class="muted" style="font-size:12px">Для SNMPv3 нужен пакет net-snmp (в Docker-образе уже есть). Пароли не отдаются через API.</div>
-    </details>
-    <div class="table-wrap"><table>
+    </div>
+    <div id="swMsg" class="muted sw-msg"></div>
+    <div class="table-wrap"><table class="sw-list">
       <thead><tr><th>Коммутатор</th><th>Модель / ПО</th><th>Порты</th><th>MAC</th><th>Опрос</th><th></th></tr></thead>
-      <tbody id="swRows"><tr><td colspan="6" class="muted">Коммутаторов пока нет.</td></tr></tbody>
+      <tbody id="swRows"><tr><td colspan="6" class="muted">Коммутаторов пока нет — нажмите «Добавить коммутатор».</td></tr></tbody>
     </table></div>
   </section>
 
@@ -366,6 +373,34 @@
     <div class="dlg-actions"><button id="aiGo">Собрать образ и подключить</button></div>
     <div id="aiMsg"></div>
   </div>
+</dialog>
+
+<dialog id="swAddDlg">
+  <div class="dlg-head"><h2>Добавить коммутатор</h2><button class="ghost sm" id="swAddClose">Закрыть</button></div>
+  <fieldset><legend>Устройство</legend>
+    <div class="grid">
+      <label class="f"><span>IP-адрес</span><input id="swIp" type="text" placeholder="192.168.1.2" autocomplete="off" spellcheck="false"></label>
+      <label class="f"><span>Название</span><input id="swName" type="text" placeholder="например, комм. 1 этаж" autocomplete="off"></label>
+      <label class="f"><span>Версия SNMP</span><select id="swVer"><option value="2c">2c</option><option value="3">3</option></select></label>
+    </div>
+  </fieldset>
+  <fieldset id="swV2Box"><legend>SNMPv2c</legend>
+    <div class="grid">
+      <label class="f wide"><span>Community</span><input id="swComm" type="text" placeholder="public" autocomplete="off" spellcheck="false"><small>Пусто — используется значение по умолчанию из конфига.</small></label>
+    </div>
+  </fieldset>
+  <fieldset id="swV3Box" hidden><legend>SNMPv3</legend>
+    <div class="grid">
+      <label class="f"><span>Пользователь</span><input id="swUser" type="text" autocomplete="off" spellcheck="false"></label>
+      <label class="f"><span>Auth-протокол</span><select id="swAuthProto"><option>MD5</option><option selected>SHA</option><option>SHA-256</option><option>SHA-512</option></select></label>
+      <label class="f"><span>Priv-протокол</span><select id="swPrivProto"><option>DES</option><option selected>AES</option><option>AES-256</option></select></label>
+      <label class="f"><span>Auth-пароль</span><input id="swAuthPass" type="password" autocomplete="new-password"></label>
+      <label class="f"><span>Priv-пароль</span><input id="swPrivPass" type="password" autocomplete="new-password"></label>
+    </div>
+    <div class="muted" style="font-size:12px;margin-top:8px">Для SNMPv3 нужен пакет net-snmp (в Docker-образе уже есть). Пароли не отдаются через API.</div>
+  </fieldset>
+  <div class="dlg-actions"><button id="swAdd">Добавить</button><button class="ghost" id="swAddCancel">Отмена</button></div>
+  <div id="swAddMsg" class="muted" style="min-height:1.4em;font-size:13px"></div>
 </dialog>
 
 <dialog id="swDlg">
@@ -777,26 +812,50 @@ function renderSwitches() {
   $("#swRows").innerHTML = switches.length ? switches.map(s => {
     const busy = swPolling.includes(s.id);
     const name = s.name || s.sys_name || s.ip;
+    const model = s.model || "";
+    const modelShort = s.vendor && model.toLowerCase().startsWith(s.vendor.toLowerCase())
+      ? model.slice(s.vendor.length).trim() : model;
     return `<tr>
-      <td class="ipcell"><b>${esc(name)}</b><div class="mono sub">${esc(s.ip)} · SNMP ${esc(s.snmp_version)}</div></td>
-      <td class="wrapc">${s.vendor || s.model ? `<div><b>${esc(s.vendor || "")}</b> ${esc(s.model || "")}</div><div class="sub">${esc(s.os_version || "")}</div>` : '<span class="muted">—</span>'}</td>
-      <td>${s.last_seen ? `<b>${s.ports_up}</b> / ${s.ports_total}<div class="sub">${s.uplinks ? "магистралей: " + s.uplinks : ""}</div>` : "—"}</td>
-      <td>${s.last_seen ? s.mac_count : "—"}</td>
-      <td class="wrapc">${busy ? '<span class="spin"></span>опрос…' : s.last_error ? `<span class="bad" title="${esc(s.last_error)}">⚠ ${esc(s.last_error).slice(0, 80)}</span>` : s.last_seen ? esc(ago(s.last_seen)) : '<span class="muted">не опрашивался</span>'}</td>
+      <td><div class="sw-name">${esc(name)}</div><div class="mono sub">${esc(s.ip)} · SNMP ${esc(s.snmp_version)}</div></td>
+      <td class="wrapc">${s.vendor || model ? `<div>${esc(s.vendor || "")} <b>${esc(modelShort)}</b></div><div class="sub">${esc(s.os_version || "")}</div>` : '<span class="muted">—</span>'}</td>
+      <td>${s.last_seen ? `<b>${s.ports_up}</b> / ${s.ports_total}${s.uplinks ? `<div class="sub">магистралей: ${s.uplinks}</div>` : ""}` : '<span class="muted">—</span>'}</td>
+      <td>${s.last_seen ? s.mac_count : '<span class="muted">—</span>'}</td>
+      <td class="wrapc sw-status">${busy ? '<span class="spin"></span>опрос…' : s.last_error ? `<span class="bad" title="${esc(s.last_error)}">⚠ ${esc(s.last_error).slice(0, 80)}</span>` : s.last_seen ? esc(ago(s.last_seen)) : '<span class="muted">не опрашивался</span>'}</td>
       <td><div class="row" style="flex-wrap:nowrap"><button class="ghost sm swPorts" data-id="${s.id}">Порты</button><button class="ghost sm swPoll" data-id="${s.id}" ${busy ? "disabled" : ""}>Опросить</button><button class="del swDel" data-id="${s.id}" title="Удалить коммутатор">${swArmed === s.id ? "удалить?" : "✕"}</button></div></td>
     </tr>`;
-  }).join("") : '<tr><td colspan="6" class="muted">Коммутаторов пока нет — добавьте Cisco, SNR или MikroTik по SNMP.</td></tr>';
+  }).join("") : '<tr><td colspan="6" class="muted">Коммутаторов пока нет — нажмите «Добавить коммутатор».</td></tr>';
 }
+function syncSwVer() {
+  const v3 = $("#swVer").value === "3";
+  $("#swV2Box").hidden = v3;
+  $("#swV3Box").hidden = !v3;
+}
+$("#swVer").onchange = syncSwVer;
+function openSwAdd() {
+  $("#swAddMsg").textContent = "";
+  $("#swIp").value = ""; $("#swName").value = ""; $("#swAuthPass").value = ""; $("#swPrivPass").value = "";
+  syncSwVer();
+  $("#swAddDlg").showModal();
+}
+$("#swAddBtn").onclick = openSwAdd;
+const closeSwAdd = () => $("#swAddDlg").close();
+$("#swAddClose").onclick = closeSwAdd;
+$("#swAddCancel").onclick = closeSwAdd;
+$("#swAddDlg").addEventListener("close", () => { $("#swAuthPass").value = ""; $("#swPrivPass").value = ""; });
 $("#swAdd").onclick = async () => {
   const v = id => $(id).value.trim();
-  if (!v("#swIp")) { $("#swMsg").textContent = "Укажите IP-адрес коммутатора."; return; }
+  const msg = $("#swAddMsg");
+  if (!v("#swIp")) { msg.innerHTML = '<span class="bad">Укажите IP-адрес коммутатора.</span>'; return; }
   const body = { ip: v("#swIp"), name: v("#swName"), snmp_version: $("#swVer").value,
     community: v("#swComm"), snmp_user: v("#swUser"),
     snmp_auth_proto: $("#swAuthProto").value, snmp_priv_proto: $("#swPrivProto").value,
     snmp_auth_pass: v("#swAuthPass"), snmp_priv_pass: v("#swPrivPass") };
+  msg.textContent = "Добавляю…";
   const r = await api("/api/switches", body);
-  $("#swMsg").textContent = r.message || r.error || "";
-  if (r.ok) { $("#swIp").value = ""; $("#swName").value = ""; $("#swAuthPass").value = ""; $("#swPrivPass").value = ""; refresh(); }
+  if (!r.ok) { msg.innerHTML = `<span class="bad">${esc(r.message || r.error || "Ошибка")}</span>`; return; }
+  $("#swMsg").textContent = r.message || "Коммутатор добавлен";
+  $("#swAddDlg").close();
+  refresh();
 };
 $("#swPollAll").onclick = async () => {
   const r = await api("/api/switches/poll", { all: true });
