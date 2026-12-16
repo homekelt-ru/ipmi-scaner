@@ -7,8 +7,8 @@
 <link rel="stylesheet" href="/static/app.css">
 </head>
 <body>
-<header class="app-header">
-  <div class="wrap header-inner">
+<div class="app-shell">
+  <aside class="sidebar">
     <div class="brand">
       <span class="logo">IP</span>
       <div>
@@ -16,128 +16,218 @@
         <div class="brand-sub">серверы, BMC и коммутаторы</div>
       </div>
     </div>
-    <nav class="topnav" aria-label="Разделы">
-      <button class="navbtn on" data-page="servers">Серверы</button>
-      <button class="navbtn" data-page="switches">Коммутаторы <span id="swNavCount" class="nav-badge"></span></button>
+    <nav class="sidenav" aria-label="Разделы">
+      <button class="navbtn" data-page="overview">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+        <span>Обзор</span>
+      </button>
+      <button class="navbtn on" data-page="servers">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/></svg>
+        <span>Серверы</span>
+      </button>
+      <button class="navbtn" data-page="racks">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4v16M8 7h12M8 12h12M8 17h12"/></svg>
+        <span>Стойки</span>
+      </button>
+      <button class="navbtn" data-page="switches">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="2"/><circle cx="19" cy="6" r="2"/><circle cx="19" cy="18" r="2"/><path d="M7 11.2 17 6.8M7 12.8l10 4.4"/></svg>
+        <span>Коммутаторы <span id="swNavCount" class="nav-badge" hidden></span></span>
+      </button>
+      <button class="navbtn" data-page="iso" id="navIso">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.5"/></svg>
+        <span>Образы ISO</span>
+      </button>
+      <button class="navbtn" data-page="history">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+        <span>История</span>
+      </button>
     </nav>
-    <span class="pill statuspill" id="status">…</span>
-  </div>
-</header>
+    <div class="sidefoot">
+      <span class="pill statuspill" id="status">…</span>
+    </div>
+  </aside>
 
-<main class="wrap">
-  <div id="pageServers" class="page">
-    <section class="panel toolbar">
-      <div class="scanrow">
-        <input type="text" id="targets" placeholder="Сети для скана: 10.0.0.0/24 192.168.1.10-50 (пусто — сети из конфига)">
-        <button id="scanBtn">Сканировать</button>
-        <button class="ghost" id="collectAllBtn" title="Войти во все BMC с сохранёнными (или стандартными) логином и паролем — по одной попытке">Собрать данные</button>
-        <button class="ghost" id="exportBtn" title="Скопировать список в CSV">CSV</button>
-      </div>
-      <div id="msg" class="muted toolmsg"></div>
-    </section>
-
-    <section class="kpis" id="stats"></section>
-
-    <section class="panel tbl">
-      <div class="tbl-head">
-        <input type="text" id="q" placeholder="Поиск: IP, MAC, название, модель, стойка…" autocomplete="off" spellcheck="false">
-        <label class="check"><input type="checkbox" id="onlyOnline"> только в сети</label>
-        <select id="rackFilter" title="Фильтр по стойке"><option value="">Все стойки</option></select>
-        <label class="check"><input type="checkbox" id="groupRacks"> по стойкам</label>
-        <span class="muted resultcount" id="count"></span>
-      </div>
-      <div class="table-wrap">
-        <table class="hosts-table">
-          <thead><tr>
-            <th data-k="ip">IP / MAC</th><th data-k="name">Сервер</th><th data-k="rack">Стойка</th><th data-k="vendor">Оборудование</th>
-            <th>Протоколы</th><th>BMC</th><th data-k="last_seen">Опрос</th><th></th>
-          </tr></thead>
-          <tbody id="rows"><tr><td colspan="8" class="muted empty-cell">Загрузка…</td></tr></tbody>
-        </table>
-      </div>
-    </section>
-
-    <section class="panel iso-panel" id="isoPanel" hidden>
-      <div class="panel-head">
+  <main class="main">
+    <!-- Обзор -->
+    <div id="pageOverview" class="page" hidden>
+      <div class="page-head">
         <div>
-          <h3>Библиотека образов</h3>
-          <div class="panel-sub">ISO и IMG для виртуальных CD/DVD BMC</div>
+          <h2>Обзор</h2>
+          <div class="page-sub">Серверы, стойки и состояние BMC</div>
+        </div>
+        <div class="row">
+          <button class="ghost" id="ovCollectBtn" title="Войти во все BMC с сохранёнными (или стандартными) логином и паролем">Собрать данные</button>
+          <button id="ovScanBtn" title="Запустить скан сетей из конфига">Сканировать</button>
+        </div>
+      </div>
+      <section class="kpis" id="stats"></section>
+      <div class="overview-grid">
+        <section class="panel">
+          <div class="panel-head plain">
+            <div><h3>Серверы по стойкам</h3><div class="panel-sub">Нажмите, чтобы открыть разбивку по стойкам</div></div>
+          </div>
+          <div id="overviewRacks" class="ov-list"></div>
+        </section>
+        <section class="panel">
+          <div class="panel-head plain">
+            <div><h3>Требуют внимания</h3><div class="panel-sub">Ошибки сбора, офлайн или нет доступа</div></div>
+          </div>
+          <div id="overviewAttention" class="ov-list"></div>
+        </section>
+      </div>
+      <section class="panel">
+        <div class="panel-head plain">
+          <div><h3>Последние сканы</h3><div class="panel-sub">Журнал запусков</div></div>
+          <button class="ghost sm" data-goto="history">Вся история</button>
+        </div>
+        <div class="table-wrap">
+          <table class="history-table compact">
+            <thead><tr><th>Начат</th><th>Длительность</th><th>Цели</th><th>Найдено</th><th>Новых</th><th>Ошибка</th></tr></thead>
+            <tbody id="overviewScans"></tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+
+    <!-- Серверы -->
+    <div id="pageServers" class="page">
+      <div class="page-head">
+        <div>
+          <h2>Серверы</h2>
+          <div class="page-sub">Найденные BMC. Нажмите на строку, чтобы открыть карточку сервера</div>
+        </div>
+      </div>
+      <section class="panel toolbar">
+        <div class="scanrow">
+          <input type="text" id="targets" placeholder="Сети для скана: 10.0.0.0/24 192.168.1.10-50 (пусто — сети из конфига)" autocomplete="off" spellcheck="false">
+          <button id="scanBtn">Сканировать</button>
+          <button class="ghost" id="collectAllBtn" title="Войти во все BMC с сохранёнными (или стандартными) логином и паролем — по одной попытке">Собрать данные</button>
+          <button class="ghost" id="exportBtn" title="Скопировать список в CSV">CSV</button>
+        </div>
+      </section>
+      <section class="panel tbl">
+        <div class="tbl-head">
+          <input type="text" id="q" placeholder="Поиск: IP, MAC, название, модель, стойка…" autocomplete="off" spellcheck="false">
+          <select id="rackFilter" title="Фильтр по стойке"><option value="">Все стойки</option></select>
+          <select id="vendorFilter" title="Фильтр по производителю"><option value="">Все производители</option></select>
+          <label class="check"><input type="checkbox" id="onlyOnline"> в сети</label>
+          <label class="check"><input type="checkbox" id="groupRacks"> по стойкам</label>
+          <span class="muted resultcount" id="count"></span>
+        </div>
+        <div class="table-wrap">
+          <table class="hosts-table">
+            <thead><tr>
+              <th data-k="name">Сервер</th>
+              <th data-k="ip">BMC / IP</th>
+              <th data-k="rack">Стойка</th>
+              <th data-k="vendor">Оборудование</th>
+              <th>Сеть / порт</th>
+              <th>Статус</th>
+              <th data-k="last_seen">Опрос</th>
+              <th></th>
+            </tr></thead>
+            <tbody id="rows"><tr><td colspan="8" class="muted empty-cell">Загрузка…</td></tr></tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+
+    <!-- Стойки -->
+    <div id="pageRacks" class="page" hidden>
+      <div class="page-head">
+        <div>
+          <h2>Стойки</h2>
+          <div class="page-sub">Перетащите сервер в другую стойку или измените стойку в карточке сервера</div>
+        </div>
+      </div>
+      <div id="racksGrid" class="rack-grid"></div>
+    </div>
+
+    <!-- Коммутаторы -->
+    <div id="pageSwitches" class="page" hidden>
+      <div class="page-head">
+        <div>
+          <h2>Коммутаторы</h2>
+          <div class="page-sub">Cisco, SNR, MikroTik и другие устройства по SNMP</div>
+        </div>
+      </div>
+      <section class="panel sw-panel" id="swPanel">
+        <div class="sw-head">
+          <div>
+            <h3>Список коммутаторов</h3>
+            <div class="panel-sub">Порты, MAC-таблицы и привязка серверов</div>
+          </div>
+          <div class="row">
+            <button class="ghost sm" id="swPollAll">Опросить все</button>
+            <button class="sm" id="swAddBtn">Добавить коммутатор</button>
+          </div>
+        </div>
+        <div id="swMsg" class="muted sw-msg"></div>
+        <div class="table-wrap">
+          <table class="sw-list">
+            <thead><tr><th>Коммутатор</th><th>Модель / ПО</th><th>Порты</th><th>MAC</th><th>Опрос</th><th></th></tr></thead>
+            <tbody id="swRows"><tr><td colspan="6" class="muted empty-cell">Коммутаторов пока нет — нажмите «Добавить коммутатор».</td></tr></tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+
+    <!-- Образы ISO -->
+    <div id="pageIso" class="page" hidden>
+      <div class="page-head">
+        <div>
+          <h2>Образы ISO</h2>
+          <div class="page-sub">Библиотека образов для виртуальных CD/DVD BMC</div>
         </div>
         <span><input type="file" id="isoUpload" accept=".iso,.img" hidden><button id="isoUploadBtn">Загрузить образ</button></span>
       </div>
-      <progress id="isoBar" max="100" value="0" hidden></progress>
-      <div id="isoMsg" class="muted panel-msg"></div>
-      <div class="table-wrap">
-        <table class="iso-table">
-          <thead><tr><th>Файл</th><th>Размер</th><th>Ссылка для BMC (Scripted Media URL)</th><th></th></tr></thead>
-          <tbody id="isoRows"><tr><td colspan="4" class="muted empty-cell">Образов нет — загрузите ISO.</td></tr></tbody>
-        </table>
-      </div>
-      <div class="panel-foot muted">Ссылку можно вставить в iLO/iDRAC вручную либо подключить образ из окна сервера — там ссылка подставляется сама.</div>
-    </section>
+      <section class="panel iso-panel" id="isoPanel">
+        <progress id="isoBar" max="100" value="0" hidden></progress>
+        <div id="isoMsg" class="muted panel-msg"></div>
+        <div class="table-wrap">
+          <table class="iso-table">
+            <thead><tr><th>Файл</th><th>Размер</th><th>Ссылка для BMC (Scripted Media URL)</th><th></th></tr></thead>
+            <tbody id="isoRows"><tr><td colspan="4" class="muted empty-cell">Образов нет — загрузите ISO.</td></tr></tbody>
+          </table>
+        </div>
+        <div class="panel-foot muted">Ссылку можно вставить в iLO/iDRAC вручную либо подключить образ из карточки сервера — там ссылка подставляется сама.</div>
+      </section>
+    </div>
 
-    <details class="panel history">
-      <summary>
-        <span>История сканов</span>
-        <span class="summary-hint muted">журнал последних запусков</span>
-      </summary>
-      <div class="table-wrap">
-        <table class="history-table">
-          <thead><tr><th>Начат</th><th>Длительность</th><th>Цели</th><th>Найдено</th><th>Новых</th><th>Ошибка</th></tr></thead>
-          <tbody id="scans"></tbody>
-        </table>
-      </div>
-    </details>
-  </div>
-
-  <div id="pageSwitches" class="page" hidden>
-    <section class="panel sw-panel" id="swPanel">
-      <div class="sw-head">
+    <!-- История -->
+    <div id="pageHistory" class="page" hidden>
+      <div class="page-head">
         <div>
-          <h3>Коммутаторы</h3>
-          <div class="panel-sub">Cisco, SNR, MikroTik и другие устройства по SNMP</div>
-        </div>
-        <div class="row">
-          <button class="ghost sm" id="swPollAll">Опросить все</button>
-          <button class="sm" id="swAddBtn">Добавить коммутатор</button>
+          <h2>История сканов</h2>
+          <div class="page-sub">Журнал последних запусков</div>
         </div>
       </div>
-      <div id="swMsg" class="muted sw-msg"></div>
-      <div class="table-wrap">
-        <table class="sw-list">
-          <thead><tr><th>Коммутатор</th><th>Модель / ПО</th><th>Порты</th><th>MAC</th><th>Опрос</th><th></th></tr></thead>
-          <tbody id="swRows"><tr><td colspan="6" class="muted empty-cell">Коммутаторов пока нет — нажмите «Добавить коммутатор».</td></tr></tbody>
-        </table>
-      </div>
-    </section>
-  </div>
-</main>
+      <section class="panel">
+        <div class="table-wrap">
+          <table class="history-table">
+            <thead><tr><th>Начат</th><th>Длительность</th><th>Цели</th><th>Найдено</th><th>Новых</th><th>Ошибка</th></tr></thead>
+            <tbody id="scans"><tr><td colspan="6" class="muted empty-cell">Загрузка…</td></tr></tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+  </main>
+</div>
 
+<!-- Карточка сервера (боковая панель) -->
 <dialog id="dlg">
-  <div class="dlg-head">
-    <h2 id="dlgTitle"></h2>
-    <button class="ghost sm" id="dlgClose">Закрыть</button>
-  </div>
-  <div class="tabs" role="tablist">
-    <button data-tab="tabInfo" class="on">Сервер</button>
-    <button data-tab="isoBox">Виртуальный CD</button>
-    <button data-tab="aiBox">Автоустановка</button>
-  </div>
-
-  <div id="tabInfo" class="tabpane">
-    <div class="section-label">Доступ к BMC</div>
-    <div class="grid" style="margin-bottom:10px">
-      <label class="f"><span>Логин BMC</span><input id="dlgUser" type="text" autocomplete="off" spellcheck="false"></label>
-      <label class="f"><span>Пароль BMC</span><input id="dlgPass" type="password" autocomplete="new-password"></label>
+  <div class="dlg-sticky">
+    <div class="dlg-head">
+      <div class="dlg-titlewrap">
+        <h2 id="dlgTitle"></h2>
+        <div id="dlgSub" class="dlg-sub"></div>
+      </div>
+      <button class="ghost sm" id="dlgClose">Закрыть</button>
     </div>
-    <div class="dlg-actions">
-      <button id="dlgGo">Сохранить и собрать данные</button>
-      <button class="ghost" id="dlgForget">Забыть логин</button>
-    </div>
-    <div id="dlgMsg" class="muted inline-msg"></div>
-    <fieldset id="ctlBox"><legend>Питание и UID</legend>
+    <div id="ctlBox" class="ctlbar">
       <div class="ctl-row">
         <span class="pill off" id="pwrState">Питание: —</span>
+        <span class="ctl-sep"></span>
         <button class="sm" id="pwrOn" title="Включить сервер">Включить</button>
         <button class="ghost sm" id="pwrReset" title="Аппаратный сброс (Reset)">Перезагрузить</button>
         <button class="ghost sm" id="pwrOff" title="Мягкое выключение через ACPI">Выключить</button>
@@ -145,23 +235,39 @@
       </div>
       <div class="ctl-row">
         <span class="pill off" id="uidState" title="Индикатор UID (Identify LED)">UID: —</span>
+        <span class="ctl-sep"></span>
         <button class="ghost sm" id="uidOn" title="Включить индикатор UID">UID вкл</button>
         <button class="ghost sm" id="uidOff" title="Выключить индикатор UID">UID выкл</button>
+        <span id="ctlMsg" class="ctl-msg muted"></span>
       </div>
-      <div class="field-note" style="margin:8px 0 0">«Выключить» — мягкое выключение (ACPI), «Жёстко» — снять питание сразу. «Перезагрузить» — аппаратный сброс (Reset).</div>
-      <div id="ctlMsg" class="muted inline-msg" style="margin:8px 0 0"></div>
-    </fieldset>
-    <fieldset><legend>Веб-интерфейс и консоль BMC</legend>
-      <div class="field-note">Открывает веб-интерфейс BMC (iLO, iDRAC, …) через этот сервер — доступ к сети BMC с вашего компьютера не нужен. Дальше войдите в BMC и запустите HTML5-консоль.</div>
+    </div>
+    <div class="tabs" role="tablist">
+      <button data-tab="tabInfo" class="on">Обзор</button>
+      <button data-tab="tabNet">Сеть и порты</button>
+      <button data-tab="isoBox">Виртуальный CD</button>
+      <button data-tab="aiBox">Автоустановка</button>
+      <button data-tab="tabAccess">Доступ</button>
+    </div>
+  </div>
+
+  <div id="tabInfo" class="tabpane">
+    <fieldset id="metaBox"><legend>Название и размещение</legend>
+      <div class="grid">
+        <label class="f"><span>Название</span><input id="dlgName" type="text" maxlength="100" placeholder="например, SRV120" autocomplete="off" spellcheck="false"></label>
+        <label class="f"><span>Стойка</span><input id="dlgRack" type="text" list="rackList" maxlength="60" placeholder="например, Стойка 1" autocomplete="off" spellcheck="false"></label>
+        <label class="f wide"><span>Комментарий</span><input id="dlgNote" type="text" maxlength="500" placeholder="комментарий" autocomplete="off" spellcheck="false"></label>
+      </div>
       <div class="dlg-actions">
-        <button id="tunOpen">Открыть веб-интерфейс BMC</button>
-        <button class="ghost" id="tunClose" hidden>Закрыть туннель</button>
+        <button id="metaSave">Сохранить</button>
+        <span id="metaStatus" class="muted inline-msg"></span>
       </div>
-      <div id="tunMsg" class="muted inline-msg"></div>
     </fieldset>
     <div id="dlgInfo"></div>
+  </div>
+
+  <div id="tabNet" class="tabpane" hidden>
     <fieldset id="hnBox"><legend>Сеть сервера (host IPv4)</legend>
-      <div class="field-note">Назначается вручную; подставляется в автоустановку и используется для поиска MAC сетевых карт сервера (не BMC) и его порта на коммутаторе.</div>
+      <div class="field-note">Назначается вручную; подставляется в автоустановку. MAC хоста определяется через BMC (Redfish / System LAN) или ARP и сопоставляется с портами коммутаторов.</div>
       <div class="grid">
         <label class="f"><span>IP-адрес</span><input id="hnAddr" type="text" placeholder="192.168.1.10" autocomplete="off" spellcheck="false"></label>
         <label class="f"><span>Маска</span><input id="hnMask" type="text" placeholder="255.255.255.0" autocomplete="off" spellcheck="false"></label>
@@ -175,14 +281,8 @@
       </div>
       <div id="hnStatus" class="muted inline-msg"></div>
     </fieldset>
-    <fieldset id="rackBox"><legend>Размещение</legend>
-      <div class="grid">
-        <label class="f"><span>Стойка</span><input id="dlgRack" type="text" list="rackList" maxlength="60" placeholder="например, Стойка 1" autocomplete="off" spellcheck="false"></label>
-      </div>
-      <div class="dlg-actions">
-        <button id="rackSave">Сохранить стойку</button>
-      </div>
-      <div id="rackStatus" class="muted inline-msg"></div>
+    <fieldset><legend>MAC и подключение к коммутаторам</legend>
+      <div id="netDetails" class="netdetails"></div>
     </fieldset>
   </div>
 
@@ -236,6 +336,28 @@
     <div class="dlg-actions"><button id="aiGo">Собрать образ и подключить</button></div>
     <div id="aiMsg"></div>
   </div>
+
+  <div id="tabAccess" class="tabpane" hidden>
+    <fieldset><legend>Доступ к BMC</legend>
+      <div class="grid">
+        <label class="f"><span>Логин BMC</span><input id="dlgUser" type="text" autocomplete="off" spellcheck="false"></label>
+        <label class="f"><span>Пароль BMC</span><input id="dlgPass" type="password" placeholder="пароль" autocomplete="new-password"></label>
+      </div>
+      <div class="dlg-actions">
+        <button id="dlgGo">Сохранить и собрать данные</button>
+        <button class="ghost" id="dlgForget">Забыть логин</button>
+      </div>
+      <div id="dlgMsg" class="muted inline-msg"></div>
+    </fieldset>
+    <fieldset><legend>Веб-интерфейс и консоль BMC</legend>
+      <div class="field-note">Открывает веб-интерфейс BMC (iLO, iDRAC, …) через этот сервер — доступ к сети BMC с вашего компьютера не нужен. Дальше войдите в BMC и запустите HTML5-консоль.</div>
+      <div class="dlg-actions">
+        <button id="tunOpen">Открыть веб-интерфейс BMC</button>
+        <button class="ghost" id="tunClose" hidden>Закрыть туннель</button>
+      </div>
+      <div id="tunMsg" class="muted inline-msg"></div>
+    </fieldset>
+  </div>
 </dialog>
 
 <dialog id="swAddDlg">
@@ -271,6 +393,16 @@
   <div id="swDlgBody" class="muted">Загрузка…</div>
 </dialog>
 
+<dialog id="confirmDlg" class="confirm-dlg">
+  <div class="dlg-head"><h2>Подтвердите действие</h2></div>
+  <p id="confirmText" class="confirm-text"></p>
+  <div class="dlg-actions confirm-actions">
+    <button id="confirmOk">Подтвердить</button>
+    <button class="ghost" id="confirmCancel">Отмена</button>
+  </div>
+</dialog>
+
+<div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 <datalist id="rackList"></datalist>
 <script src="/static/app.js" defer></script>
 </body>

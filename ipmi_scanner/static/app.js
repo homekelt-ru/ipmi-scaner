@@ -4,8 +4,9 @@ const fmtShort = t => t ? new Date(t * 1000).toLocaleString("ru-RU", { day: "2-d
 const fmt = t => t ? new Date(t * 1000).toLocaleString("ru-RU") : "—";
 let collecting = [], defaultCreds = false, dlgIp = null;
 let uidState, ctlBusy = false;
-let hosts = [], sortKey = "ip", sortDir = 1, wasRunning = false;
+let hosts = [], scans = [], sortKey = "ip", sortDir = 1, wasRunning = false;
 let switches = [], swPolling = [], swDefaults = {}, swArmed = null, swProtoInit = false;
+let dragIp = null;
 
 const ipNum = ip => ip.split(".").reduce((a, b) => a * 256 + +b, 0);
 
@@ -44,35 +45,79 @@ function authTitle(i) {
   if (i.auth_password) m.push("PASSWORD"); if (i.auth_oem) m.push("OEM");
   return "Методы аутентификации IPMI 1.5: " + (m.join(", ") || "RMCP+ (только 2.0)");
 }
-let vendorFilter = null;
 const searchText = h => [h.ip, h.mac, h.host_ip, h.host_hostname, h.name, h.rack, h.note, vendorOf(h), modelOf(h), h.info?.system?.serial, h.info?.system?.hostname, ...(h.addresses || []).map(a => a.mac), ...(h.links || []).map(l => l.switch_name + " " + l.port_name)].join(" ").toLowerCase();
+const rackOf = h => (h.rack || "").trim();
+function rackGroups() {
+  const map = new Map();
+  hosts.forEach(h => { const k = rackOf(h); if (!map.has(k)) map.set(k, []); map.get(k).push(h); });
+  return [...map.keys()].sort((a, b) => (a || "\uffff").localeCompare(b || "\uffff", "ru"))
+    .map(name => ({ name, hosts: map.get(name).sort((a, b) => ipNum(a.ip) - ipNum(b.ip)) }));
+}
 
-function renderRackOptions() {
-  const racks = [...new Set(hosts.map(h => (h.rack || "").trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b, "ru"));
-  const sel = $("#rackFilter"), cur = sel.value;
-  sel.innerHTML = '<option value="">Все стойки</option>' +
+function setHtml(el, html) { if (el && el.innerHTML !== html) el.innerHTML = html; }
+let toastTimer = null;
+function toast(text, bad = false) {
+  const t = $("#toast"); if (!t || !text) return;
+  t.textContent = text; t.className = "toast" + (bad ? " bad" : ""); t.hidden = false;
+  if (toastTimer) clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { t.hidden = true; }, 4500);
+}
+let confirmResolve = null;
+function askConfirm(text, okLabel = "Подтвердить") {
+  return new Promise(resolve => {
+    $("#confirmText").textContent = text;
+    $("#confirmOk").textContent = okLabel;
+    confirmResolve = resolve;
+    $("#confirmDlg").showModal();
+  });
+}
+function resolveConfirm(value) {
+  const r = confirmResolve; confirmResolve = null;
+  $("#confirmDlg").close();
+  if (r) r(value);
+}
+$("#confirmOk").onclick = () => resolveConfirm(true);
+$("#confirmCancel").onclick = () => resolveConfirm(false);
+$("#confirmDlg").addEventListener("close", () => { if (confirmResolve) { const r = confirmResolve; confirmResolve = null; r(false); } });
+
+function renderFilterOptions() {
+  const racks = [...new Set(hosts.map(rackOf).filter(Boolean))].sort((a, b) => a.localeCompare(b, "ru"));
+  const sel = $("#rackFilter"), curRack = sel.value;
+  setHtml(sel, '<option value="">Все стойки</option>' +
     racks.map(r => `<option value="${esc(r)}">${esc(r)}</option>`).join("") +
-    '<option value="__none__">Без стойки</option>';
-  sel.value = [...sel.options].some(o => o.value === cur) ? cur : "";
-  $("#rackList").innerHTML = racks.map(r => `<option value="${esc(r)}"></option>`).join("");
-  return sel.value;
+    '<option value="__none__">Без стойки</option>');
+  sel.value = [...sel.options].some(o => o.value === curRack) ? curRack : "";
+  setHtml($("#rackList"), racks.map(r => `<option value="${esc(r)}"></option>`).join(""));
+  const vendors = [...new Set(hosts.map(h => vendorOf(h) || "неизвестно"))].sort((a, b) => a.localeCompare(b, "ru"));
+  const vsel = $("#vendorFilter"), curVendor = vsel.value;
+  setHtml(vsel, '<option value="">Все производители</option>' +
+    vendors.map(v => `<option value="${esc(v)}">${esc(v)}</option>`).join(""));
+  vsel.value = [...vsel.options].some(o => o.value === curVendor) ? curVendor : "";
+  return { rack: sel.value, vendor: vsel.value };
 }
 
 function render() {
   const q = $("#q").value.trim().toLowerCase(), only = $("#onlyOnline").checked;
-  const rackSel = renderRackOptions();
-  const rackOf = h => (h.rack || "").trim();
-  const shown = hosts.filter(h => (!only || h.online) && (!vendorFilter || (vendorOf(h) || "неизвестно") === vendorFilter) &&
+  const { rack: rackSel, vendor: vendorSel } = renderFilterOptions();
+  const shown = hosts.filter(h => (!only || h.online) &&
+    (!vendorSel || (vendorOf(h) || "неизвестно") === vendorSel) &&
     (!rackSel || (rackSel === "__none__" ? !rackOf(h) : rackOf(h) === rackSel)) &&
     (!q || searchText(h).includes(q)));
   const cmp = (a, b) => {
-    let x = a[sortKey], y = b[sortKey];
-    if (sortKey === "ip") { x = ipNum(x); y = ipNum(y); }
-    return (x ?? "") > (y ?? "") ? sortDir : (x ?? "") < (y ?? "") ? -sortDir : 0;
+    let x, y;
+    if (sortKey === "ip") { x = ipNum(a.ip); y = ipNum(b.ip); }
+    else if (sortKey === "vendor") { x = vendorOf(a) || ""; y = vendorOf(b) || ""; }
+    else if (sortKey === "last_seen") { x = a.last_seen || 0; y = b.last_seen || 0; }
+    else { x = a[sortKey] || ""; y = b[sortKey] || ""; }
+    return x > y ? sortDir : x < y ? -sortDir : 0;
   };
   const sorted = [...shown].sort(cmp);
   const group = $("#groupRacks").checked;
   if (group) sorted.sort((a, b) => (rackOf(a) || "\uffff").localeCompare(rackOf(b) || "\uffff", "ru") || cmp(a, b));
+  document.querySelectorAll("th[data-k]").forEach(th => {
+    th.classList.toggle("sort-asc", th.dataset.k === sortKey && sortDir > 0);
+    th.classList.toggle("sort-desc", th.dataset.k === sortKey && sortDir < 0);
+  });
   $("#count").textContent = hosts.length ? `Показано ${shown.length} из ${hosts.length}` : "";
   const rowHtml = h => {
     const i = h.data.ipmi, rf = h.data.redfish;
@@ -80,19 +125,35 @@ function render() {
     const vendor = vendorOf(h), model = modelOf(h);
     const power = h.info?.system?.power_state;
     const busy = collecting.includes(h.ip), has = h.has_creds || defaultCreds;
-    return `<tr class="${h.online ? "" : "offline"}">
-      <td class="ipcell"><span class="dot" title="${h.online ? "в сети" : "не ответил в последнем скане"}"></span><a class="mono" href="https://${esc(h.ip)}/" target="_blank" rel="noopener">${esc(h.ip)}</a><div class="mono sub">${esc(h.mac || "")}</div>${h.host_ip ? `<div class="mono sub" title="host IPv4">host: ${esc(h.host_ip)}${h.host_hostname ? " · " + esc(h.host_hostname) : ""}</div>` : ""}${(h.links || []).filter(l => l.addr_role === "host").slice(0, 2).map(l => `<div class="sub" title="${esc(l.addr_mac)}${l.vlan ? " · VLAN " + l.vlan : ""}">⇄ ${esc(l.switch_name || l.switch_ip)} / ${esc(l.port_name)}${l.vlan ? " · VLAN " + l.vlan : ""}${l.is_uplink ? " (магистраль)" : ""}</div>`).join("")}</td>
-      <td class="srv"><input class="note nm" data-f="name" data-ip="${esc(h.ip)}" value="${esc(h.name)}" maxlength="100" placeholder="название"><input class="note" data-f="note" data-ip="${esc(h.ip)}" value="${esc(h.note)}" maxlength="500" placeholder="комментарий"></td>
-      <td class="rackcell"><input class="note rack" data-f="rack" data-ip="${esc(h.ip)}" value="${esc(h.rack || "")}" maxlength="60" placeholder="—" list="rackList" autocomplete="off"></td>
+    const links = [...(h.links || [])].sort((a, b) => (a.addr_role === "host" ? 0 : 1) - (b.addr_role === "host" ? 0 : 1));
+    const netHtml = links.length ? links.slice(0, 2).map(l =>
+      `<div class="sub" title="${esc(l.addr_mac)}${l.vlan ? " · VLAN " + l.vlan : ""}">⇄ ${esc(l.switch_name || l.switch_ip)} / ${esc(l.port_name)}${l.vlan ? " · VLAN " + l.vlan : ""}${l.addr_role === "host" ? "" : " (BMC)"}${l.is_uplink ? " (магистраль)" : ""}</div>`).join("")
+      : '<span class="muted">—</span>';
+    return `<tr data-ip="${esc(h.ip)}" class="${h.online ? "" : "offline"}">
+      <td class="srvcell">
+        <div class="srvname"><span class="dot" title="${h.online ? "в сети" : "не ответил в последнем скане"}"></span><b>${esc(h.name || "Без названия")}</b></div>
+        ${h.note ? `<div class="sub" title="${esc(h.note)}">${esc(h.note)}</div>` : ""}
+        ${h.info_error ? `<div class="err small" title="${esc(h.info_error)}">⚠ ${esc(h.info_error)}</div>` : ""}
+      </td>
+      <td class="ipcell">
+        <a class="mono" href="https://${esc(h.ip)}/" target="_blank" rel="noopener">${esc(h.ip)}</a>
+        <div class="mono sub">${esc(h.mac || "")}</div>
+        ${h.host_ip ? `<div class="mono sub" title="host IPv4">host: ${esc(h.host_ip)}${h.host_hostname ? " · " + esc(h.host_hostname) : ""}</div>` : ""}
+      </td>
+      <td class="rackcell">${h.rack ? `<span class="pill rackpill" title="${esc(h.rack)}">${esc(h.rack)}</span>` : '<span class="muted">—</span>'}</td>
       <td class="wrapc hw">${vendor || model ? `<div><b>${esc(vendor || "")}</b>${model && model !== vendor ? " " + esc(model.startsWith(vendor || "\0") ? model.slice(vendor.length).trim() : model) : ""}</div>` : '<span class="muted">—</span>'}${hwLines(h)}</td>
-      <td title="${esc(authTitle(i))}"><div class="tags"><span class="pill info">IPMI ${esc(ver)}</span>${rf ? `<span class="pill" title="Redfish ${esc(rf.version || "")}">Redfish</span>` : ""}${i && i.auth_none ? '<span class="pill bad" title="BMC допускает вход без пароля">без пароля</span>' : ""}</div></td>
-      <td><div class="bmccell"><div class="line"><button class="ghost sm bmcbtn" data-ip="${esc(h.ip)}">${busy ? "…" : h.info ? "Управление" : has ? "Собрать" : "Войти"}</button>${power ? `<span class="pill ${power === "On" ? "ok" : power === "Off" ? "off" : "warn"}">${esc(power)}</span>` : ""}</div>${h.info_error ? `<div class="err" title="${esc(h.info_error)}">⚠ ${esc(h.info_error)}</div>` : ""}</div></td>
-      <td title="Впервые: ${esc(fmt(h.first_seen))}&#10;Последний ответ: ${esc(fmt(h.last_seen))}">${esc(ago(h.last_seen))}</td>
-      <td><button class="del" data-ip="${esc(h.ip)}" title="Удалить из списка">✕</button></td>
+      <td class="netcell">${netHtml}</td>
+      <td><div class="statcell">
+        ${power ? `<span class="pill ${power === "On" ? "ok" : power === "Off" ? "off" : "warn"}">${power === "On" ? "Вкл" : power === "Off" ? "Выкл" : esc(power)}</span>` : '<span class="pill off">—</span>'}
+        <div class="tags" title="${esc(authTitle(i))}"><span class="pill info">IPMI ${esc(ver)}</span>${rf ? `<span class="pill" title="Redfish ${esc(rf.version || "")}">Redfish</span>` : ""}${i && i.auth_none ? '<span class="pill bad" title="BMC допускает вход без пароля">без пароля</span>' : ""}</div>
+        ${busy ? '<span class="muted sub"><span class="spin"></span>сбор…</span>' : ""}
+      </div></td>
+      <td class="timecell" title="Впервые: ${esc(fmt(h.first_seen))}&#10;Последний ответ: ${esc(fmt(h.last_seen))}">${esc(ago(h.last_seen))}</td>
+      <td><div class="row" style="flex-wrap:nowrap"><button class="ghost sm bmcbtn" data-ip="${esc(h.ip)}">${busy ? "…" : h.info ? "Открыть" : has ? "Настроить" : "Войти"}</button><button class="del" data-ip="${esc(h.ip)}" title="Удалить из списка">✕</button></div></td>
     </tr>`;
   };
   let rowsHtml;
-  if (!sorted.length) rowsHtml = `<tr><td colspan="8" class="muted">${hosts.length ? "Ничего не найдено по фильтру." : "Пока ничего не найдено. Запустите скан."}</td></tr>`;
+  if (!sorted.length) rowsHtml = `<tr><td colspan="8" class="muted empty-cell">${hosts.length ? "Ничего не найдено по фильтру." : "Пока ничего не найдено. Запустите скан."}</td></tr>`;
   else if (group) {
     rowsHtml = "";
     let curRack = null;
@@ -106,48 +167,175 @@ function render() {
       rowsHtml += rowHtml(h);
     }
   } else rowsHtml = sorted.map(rowHtml).join("");
-  $("#rows").innerHTML = rowsHtml;
-
-  const online = hosts.filter(h => h.online).length;
-  const vendors = {};
-  hosts.forEach(h => { const v = vendorOf(h) || "неизвестно"; vendors[v] = (vendors[v] || 0) + 1; });
-  const kpi = (n, l) => `<div class="kpi"><b>${n}</b><span class="l">${l}</span></div>`;
-  $("#stats").innerHTML = kpi(hosts.length, "всего BMC") + kpi(online, "в сети") +
-    kpi(hosts.filter(h => h.info).length, "с данными") + kpi(hosts.filter(h => h.data.redfish).length, "с Redfish") +
-    `<div class="kpi vend"><span class="l">Производители</span><div class="chips">${Object.entries(vendors).sort((a, b) => b[1] - a[1]).map(([k, v]) =>
-      `<button class="vchip ${vendorFilter === k ? "on" : ""}" data-v="${esc(k)}" title="Показать только ${esc(k)}">${esc(k)} · ${v}</button>`).join("")}</div></div>`;
+  setHtml($("#rows"), rowsHtml);
 }
-$("#stats").addEventListener("click", e => { const b = e.target.closest(".vchip"); if (b) { vendorFilter = vendorFilter === b.dataset.v ? null : b.dataset.v; render(); } });
+
+function renderScanRows(tbody, list) {
+  if (!tbody) return;
+  setHtml(tbody, list.length ? list.map(s => `<tr>
+    <td>${esc(fmt(s.started))}</td>
+    <td>${s.finished ? (s.finished - s.started).toFixed(1) + " с" : "…"}</td>
+    <td class="mono wrapc">${esc((s.targets || []).join(" "))}</td>
+    <td>${s.found ?? "—"}</td><td>${s.new ?? "—"}</td>
+    <td class="bad">${esc(s.error || "")}</td></tr>`).join("")
+    : '<tr><td colspan="6" class="muted empty-cell">Сканов пока не было.</td></tr>');
+}
+
+function renderOverview() {
+  const online = hosts.filter(h => h.online).length;
+  const withData = hosts.filter(h => h.info).length;
+  const withRf = hosts.filter(h => h.data.redfish).length;
+  const errors = hosts.filter(h => h.info_error).length;
+  const on = hosts.filter(h => h.info?.system?.power_state === "On").length;
+  const off = hosts.filter(h => h.info?.system?.power_state === "Off").length;
+  const withPower = hosts.filter(h => typeof h.info?.power_watts === "number");
+  const powerSum = withPower.reduce((a, h) => a + h.info.power_watts, 0);
+  const swOn = switches.reduce((a, s) => a + (s.ports_up || 0), 0);
+  const swTotal = switches.reduce((a, s) => a + (s.ports_total || 0), 0);
+  const kpi = (label, num, sub = "") => `<div class="kpi"><div class="l">${esc(label)}</div><div class="num">${num}</div>${sub ? `<div class="sub">${esc(sub)}</div>` : ""}</div>`;
+  setHtml($("#stats"),
+    kpi("Всего BMC", hosts.length, `в сети: ${online}`) +
+    kpi("С данными", withData, errors ? `ошибок: ${errors}` : "без ошибок") +
+    kpi("Redfish", withRf, `IPMI/другое: ${Math.max(0, hosts.length - withRf)}`) +
+    kpi("Включено", on, `выключено: ${off}`) +
+    kpi("Потребление", withPower.length ? `${powerSum} <small>Вт</small>` : "—", withPower.length ? `по ${withPower.length} серв.` : "BMC не измеряет") +
+    kpi("Коммутаторы", switches.length, swTotal ? `портов up: ${swOn} / ${swTotal}` : "нет данных"));
+  const groups = rackGroups();
+  setHtml($("#overviewRacks"), groups.length ? groups.map(g => {
+    const total = g.hosts.length, onl = g.hosts.filter(h => h.online).length;
+    const pct = total ? Math.round(onl * 100 / total) : 0;
+    return `<button type="button" class="ov-item" data-open-racks="1" title="Открыть стойки">
+      <div class="ov-main"><div class="ov-name">${esc(g.name || "Без стойки")}</div>
+      <div class="sub">серверов: ${total} · в сети: ${onl}</div></div>
+      <span class="ov-bar"><i style="width:${pct}%"></i></span>
+    </button>`;
+  }).join("") : '<div class="ov-empty muted">Серверов пока нет — запустите скан или добавьте сети в конфиг.</div>');
+  const attn = [];
+  hosts.forEach(h => {
+    if (!h.online) attn.push({ h, why: "не отвечает в последнем скане", cls: "warn", dot: "off" });
+    else if (h.info_error) attn.push({ h, why: h.info_error, cls: "bad", dot: "bad" });
+    else if (!(h.has_creds || defaultCreds)) attn.push({ h, why: "не заданы логин и пароль BMC", cls: "", dot: "warn" });
+    else if (!h.info) attn.push({ h, why: "данные ещё не собраны", cls: "", dot: "warn" });
+  });
+  setHtml($("#overviewAttention"), attn.length ? attn.slice(0, 10).map(x => `<button type="button" class="attn" data-ip="${esc(x.h.ip)}">
+    <span class="dot ${x.dot}"></span>
+    <div class="ov-main"><div class="ov-name">${esc(x.h.name || x.h.ip)} <span class="muted mono">${esc(x.h.ip)}</span></div>
+    <div class="why ${x.cls}" title="${esc(x.why)}">${esc(x.why)}</div></div>
+  </button>`).join("") : '<div class="ov-empty muted">Всё в порядке: ошибок и недоступных серверов нет.</div>');
+  renderScanRows($("#overviewScans"), scans.slice(0, 5));
+}
+
+function renderHistory() {
+  renderScanRows($("#scans"), scans);
+}
+
+function renderRacks() {
+  const grid = $("#racksGrid"); if (!grid) return;
+  const groups = rackGroups();
+  if (!groups.length) {
+    setHtml(grid, '<div class="panel muted empty-cell">Серверов пока нет — запустите скан.</div>');
+    return;
+  }
+  setHtml(grid, groups.map(g => {
+    const onl = g.hosts.filter(h => h.online).length;
+    return `<section class="rack-card" data-rack="${esc(g.name)}">
+      <div class="rack-card-head"><h3>${esc(g.name || "Без стойки")}</h3>
+        <span class="rack-meta">${g.hosts.length} серв. · ${onl} в сети</span></div>
+      <div class="rack-hosts">${g.hosts.map(h => {
+        const st = h.info?.system?.power_state;
+        const model = [vendorOf(h), modelOf(h)].filter(Boolean).join(" ");
+        return `<div class="rack-host ${h.online ? "" : "offline"}" draggable="true" data-ip="${esc(h.ip)}" title="Открыть карточку; перетащите в другую стойку">
+          <span class="dot"></span>
+          <div class="rh-main"><div class="rh-name">${esc(h.name || "Без названия")}</div>
+            <div class="rh-sub">${esc(h.ip)}${model ? " · " + esc(model) : ""}</div></div>
+          ${st ? `<span class="pill ${st === "On" ? "ok" : st === "Off" ? "off" : "warn"}">${st === "On" ? "Вкл" : st === "Off" ? "Выкл" : esc(st)}</span>` : ""}
+        </div>`;
+      }).join("")}</div>
+    </section>`;
+  }).join(""));
+}
+
+async function moveRack(ip, rack) {
+  const h = hosts.find(x => x.ip === ip); if (!h) return;
+  if (rackOf(h) === rack) return;
+  const r = await api("/api/note", { ip, rack });
+  if (!r.ok) { toast(r.message || r.error || "Не удалось изменить стойку", true); return; }
+  toast(rack ? `Сервер ${h.name || ip} перемещён в «${rack}»` : `Сервер ${h.name || ip} убран из стойки`);
+  await refresh();
+}
+
+async function scanNow(targets) {
+  const r = await api("/api/scan", { targets });
+  if (r.message || r.error) toast(r.message || r.error, !r.ok);
+  refresh();
+}
+async function collectAll() {
+  const r = await api("/api/collect", { all: true });
+  if (r.message || r.error) toast(r.message || r.error, !r.ok);
+  refresh();
+}
+
 $("#q").addEventListener("input", render);
 $("#onlyOnline").addEventListener("change", render);
 $("#rackFilter").addEventListener("change", render);
+$("#vendorFilter").addEventListener("change", render);
 $("#groupRacks").addEventListener("change", render);
+$("#overviewRacks").addEventListener("click", e => { if (e.target.closest("[data-open-racks]")) setPage("racks"); });
+$("#overviewAttention").addEventListener("click", e => { const b = e.target.closest("[data-ip]"); if (b) openDlg(b.dataset.ip); });
+document.querySelectorAll("[data-goto]").forEach(b => b.onclick = () => setPage(b.dataset.goto));
+$("#ovScanBtn").onclick = () => scanNow(null);
+$("#ovCollectBtn").onclick = () => collectAll();
+
+const racksGrid = $("#racksGrid");
+racksGrid.addEventListener("click", e => { const item = e.target.closest(".rack-host"); if (item) openDlg(item.dataset.ip); });
+racksGrid.addEventListener("dragstart", e => {
+  const item = e.target.closest(".rack-host"); if (!item) return;
+  dragIp = item.dataset.ip; item.classList.add("dragging");
+  try { e.dataTransfer.setData("text/plain", dragIp); e.dataTransfer.effectAllowed = "move"; } catch { }
+});
+racksGrid.addEventListener("dragend", e => {
+  dragIp = null;
+  const item = e.target.closest(".rack-host"); if (item) item.classList.remove("dragging");
+  racksGrid.querySelectorAll(".rack-card.drop-on").forEach(c => c.classList.remove("drop-on"));
+});
+racksGrid.addEventListener("dragover", e => {
+  const card = e.target.closest(".rack-card"); if (!card || !dragIp) return;
+  e.preventDefault(); card.classList.add("drop-on");
+  try { e.dataTransfer.dropEffect = "move"; } catch { }
+});
+racksGrid.addEventListener("dragleave", e => {
+  const card = e.target.closest(".rack-card");
+  if (card && !card.contains(e.relatedTarget)) card.classList.remove("drop-on");
+});
+racksGrid.addEventListener("drop", e => {
+  const card = e.target.closest(".rack-card"); if (!card) return;
+  e.preventDefault(); card.classList.remove("drop-on");
+  const ip = dragIp || (e.dataTransfer && e.dataTransfer.getData("text/plain")); dragIp = null;
+  if (ip) moveRack(ip, card.dataset.rack || "");
+});
 
 async function refresh() {
   const [st, h, sc, sw] = await Promise.all([api("/api/status"), api("/api/hosts"), api("/api/scans"), api("/api/switches")]);
   hosts = Array.isArray(h) ? h : [];
+  scans = Array.isArray(sc) ? sc : [];
   collecting = st.collecting || []; defaultCreds = !!st.default_creds;
   swPolling = st.polling_switches || [];
   switches = (sw && sw.switches) || []; swDefaults = (sw && sw.defaults) || {};
-  const ed = document.activeElement;
-  if (!(ed && ed.classList && (ed.classList.contains("note") || ed.id === "q"))) render();  // не затирать поле, которое сейчас редактируют
+  render();
+  renderOverview();
+  renderRacks();
   renderSwitches();
+  renderHistory();
   renderDlg();
   const r = st.running;
-  $("#scanBtn").disabled = !!r;
+  ["#scanBtn", "#ovScanBtn"].forEach(id => { const b = $(id); if (b) b.disabled = !!r; });
   $("#status").textContent = r
     ? `Идёт скан ${r.count} адресов (${Math.round(st.now - r.started)} с)…`
     : (st.next_run ? `Следующий плановый скан: ${fmt(st.next_run)}` : "Скан только вручную");
   $("#status").className = "pill" + (r ? " busy" : "");
   if (st.networks && st.networks.length) $("#targets").placeholder = "Пусто — сети из конфига: " + st.networks.join(" ");
-  if (wasRunning && !r) $("#msg").textContent = "Скан завершён.";
+  if (wasRunning && !r) toast("Скан завершён.");
   wasRunning = !!r;
-  $("#scans").innerHTML = (Array.isArray(sc) ? sc : []).map(s => `<tr>
-    <td>${esc(fmt(s.started))}</td>
-    <td>${s.finished ? (s.finished - s.started).toFixed(1) + " с" : "…"}</td>
-    <td class="mono wrapc">${esc(s.targets.join(" "))}</td>
-    <td>${s.found ?? "—"}</td><td>${s.new ?? "—"}</td>
-    <td class="bad">${esc(s.error || "")}</td></tr>`).join("");
 }
 
 function syncCtlUI(h) {
@@ -190,7 +378,8 @@ async function powerCall(action) {
     off: `Выключить сервер ${label}? Будет отправлена команда мягкого выключения (ACPI).`,
     hard_off: `Снять питание с сервера ${label}? Несохранённые данные могут быть потеряны.`
   }[action];
-  if (ask && !window.confirm(ask)) return;
+  const okLabel = { reset: "Перезагрузить", off: "Выключить", hard_off: "Снять питание" }[action] || "Подтвердить";
+  if (ask && !(await askConfirm(ask, okLabel))) return;
   if (!(await saveCreds())) return;
   if (dlgIp !== ip) return;
   ctlBusy = true; syncCtlUI(h);
@@ -236,12 +425,22 @@ function renderDlg() {
   if (!dlgIp) return;
   const h = hosts.find(x => x.ip === dlgIp); if (!h) return;
   const canVm = h.has_creds || defaultCreds;
-  document.querySelectorAll('.tabs button:not([data-tab="tabInfo"])').forEach(b => b.disabled = !canVm);
-  if (!canVm && curTab !== "tabInfo") showTab("tabInfo");
+  document.querySelectorAll(".tabs button").forEach(b => {
+    if (["tabInfo", "tabNet", "tabAccess"].includes(b.dataset.tab)) b.disabled = false;
+    else b.disabled = !canVm;
+  });
+  if (!canVm && ["isoBox", "aiBox"].includes(curTab)) showTab("tabInfo");
+  const vendor = vendorOf(h), model = modelOf(h);
+  $("#dlgTitle").textContent = h.name || ("BMC " + h.ip);
+  const sub = [];
+  if (vendor || model) sub.push([vendor, model && model !== vendor ? (model.startsWith(vendor || "\0") ? model.slice(vendor.length).trim() : model) : model].filter(Boolean).join(" "));
+  sub.push("BMC " + h.ip);
+  if (h.rack) sub.push("Стойка: " + h.rack);
+  $("#dlgSub").textContent = sub.join(" · ");
   syncCtlUI(h);
   let html = "";
   if (h.info_error) html += `<div class="bad" style="margin-bottom:8px">${esc(h.info_error)}</div>`;
-  if (collecting.includes(dlgIp)) html += '<div class="muted">Собираю данные…</div>';
+  if (collecting.includes(dlgIp)) html += '<div class="muted" style="margin-bottom:8px"><span class="spin"></span>Собираю данные…</div>';
   const i = h.info;
   if (i) {
     const s = i.system || {}, b = i.bmc || {};
@@ -255,8 +454,11 @@ function renderDlg() {
     if (i.sensors && i.sensors.length) html += '<div class="muted" style="margin-bottom:4px">Датчики</div><div class="sensors">' +
       i.sensors.map(x => `<span class="chip ${x.status && !["ok", "OK"].includes(x.status) ? "warn" : ""}">${esc(x.name)}: ${esc(x.value)} ${esc(x.unit)}</span>`).join("") + "</div>";
     html += `<div class="muted" style="margin-top:8px;font-size:12px">Источник: ${esc(i.source)}, ${esc(fmt(h.info_at))}</div>`;
+  } else if (!h.info_error) {
+    html += '<div class="ov-empty muted">Данные о сервере ещё не собраны. Укажите логин и пароль BMC на вкладке «Доступ» и нажмите «Сохранить и собрать данные».</div>';
   }
-  $("#dlgInfo").innerHTML = html;
+  const infoBox = $("#dlgInfo");
+  if (infoBox.innerHTML !== html) infoBox.innerHTML = html;
   renderHostNetInfo(h);
 }
 function fillHostNet(h) {
@@ -269,15 +471,15 @@ function fillHostNet(h) {
 function renderHostNetInfo(h) {
   const addrs = h.addresses || [], links = h.links || [];
   const parts = [];
+  const srcLabel = s => s === "ipmi" ? "System LAN / IPMI" : s === "redfish" ? "Redfish" : s === "arp" ? "ARP" : s;
   const hostMacs = addrs.filter(a => a.role === "host" && a.mac);
-  const srcLabel = s => s === "ipmi" ? "System LAN / IPMI" : s === "redfish" ? "Redfish" : s;
-  if (hostMacs.length) parts.push("MAC хоста: " + hostMacs.map(a => `<span class="mono">${esc(a.mac)}</span> <span class="muted">(${esc(srcLabel(a.source))})</span>`).join(", "));
-  else if (h.host_ip || h.has_creds || defaultCreds) parts.push('<span class="warn">MAC хоста ещё не определён — нажмите «Определить MAC».</span>');
+  if (hostMacs.length) parts.push(`<div class="netline"><span class="label">MAC хоста:</span>${hostMacs.map(a => `<span class="chip mono">${esc(a.mac)} <span class="muted">${esc(srcLabel(a.source))}</span></span>`).join("")}</div>`);
+  else if (h.host_ip || h.has_creds || defaultCreds) parts.push('<div class="netline"><span class="warn">MAC хоста ещё не определён — нажмите «Определить MAC».</span></div>');
   const bmcMac = addrs.filter(a => a.role === "bmc" && a.mac);
-  if (bmcMac.length) parts.push("MAC BMC: " + bmcMac.map(a => `<span class="mono">${esc(a.mac)}</span>`).join(", "));
-  if (links.length) parts.push("Порты коммутаторов: " + links.slice(0, 6).map(l =>
-    `${esc(l.switch_name || l.switch_ip)} / ${esc(l.port_name)}${l.vlan ? " (VLAN " + l.vlan + ")" : ""} — ${l.addr_role === "host" ? "хост" : "BMC"}${l.is_uplink ? " <span class=\"warn\">магистраль</span>" : ""}`).join("; "));
-  $("#hnStatus").innerHTML = parts.join("<br>");
+  if (bmcMac.length) parts.push(`<div class="netline"><span class="label">MAC BMC:</span>${bmcMac.map(a => `<span class="chip mono">${esc(a.mac)}</span>`).join("")}</div>`);
+  if (links.length) parts.push(`<div class="netline"><span class="label">Порты коммутаторов:</span>${links.slice(0, 8).map(l => `<span class="chip">${esc(l.switch_name || l.switch_ip)} / ${esc(l.port_name)}${l.vlan ? ` <span class="muted">VLAN ${l.vlan}</span>` : ""}${l.addr_role === "host" ? "" : " (BMC)"}${l.is_uplink ? ' <span class="warn">магистраль</span>' : ""}</span>`).join("")}</div>`);
+  if (!parts.length) parts.push('<div class="net-empty">MAC-адреса и привязка к портам ещё не определены. Нажмите «Определить MAC» или «Собрать данные».</div>');
+  setHtml($("#netDetails"), parts.join(""));
 }
 let curTab = "tabInfo";
 function showTab(id) {
@@ -314,13 +516,13 @@ $("#tunClose").onclick = async () => { const r = await api("/api/tunnel", { ip: 
 function openDlg(ip) {
   const h = hosts.find(x => x.ip === ip); if (!h) return;
   dlgIp = ip;
-  $("#dlgTitle").textContent = "BMC " + ip + (h.name ? " — " + h.name : "");
   $("#dlgUser").value = h.bmc_user || "";
   $("#dlgPass").value = "";
   $("#dlgPass").placeholder = h.has_creds ? "сохранён — оставьте пустым" : (defaultCreds ? "пусто — стандартный" : "пароль");
   $("#dlgMsg").textContent = "";
   $("#ctlMsg").textContent = ""; uidState = undefined; ctlBusy = false;
-  $("#dlgRack").value = h.rack || ""; $("#rackStatus").textContent = "";
+  $("#dlgName").value = h.name || ""; $("#dlgNote").value = h.note || ""; $("#dlgRack").value = h.rack || "";
+  $("#metaStatus").textContent = "";
   $("#vmStatus").textContent = ""; $("#isoUrl").value = ""; $("#isoBoot").checked = false;
   $("#aiMsg").innerHTML = ""; $("#aiPass").value = ""; $("#aiConfirm").checked = false; aiRestore();
   fillHostNet(h); $("#hnStatus").innerHTML = "";
@@ -381,11 +583,13 @@ const mb = n => n >= 1073741824 ? (n / 1073741824).toFixed(2) + " ГБ" : (n / 1
 async function refreshIsoLib() {
   isoLib = await api("/api/iso");
   $("#isoPanel").hidden = !isoLib.enabled;
+  const nav = $("#navIso"); if (nav) nav.hidden = !isoLib.enabled;
+  if (!isoLib.enabled && !$("#pageIso").hidden) setPage("servers");
   $("#isoRows").innerHTML = (isoLib.files || []).length ? isoLib.files.map(f => `<tr>
     <td class="mono">${esc(f.name)}</td><td>${mb(f.size)}</td>
     <td class="wrapc"><div class="row" style="flex-wrap:nowrap"><input class="urlin mono" readonly value="${esc(f.url)}"><button class="ghost sm cpy">Копировать</button></div></td>
     <td><button class="del isodel" data-name="${esc(f.name)}" title="Удалить образ">✕</button></td></tr>`).join("")
-    : '<tr><td colspan="4" class="muted">Образов нет — загрузите ISO.</td></tr>';
+    : '<tr><td colspan="4" class="muted empty-cell">Образов нет — загрузите ISO.</td></tr>';
 }
 $("#isoRows").addEventListener("click", async e => {
   const inp = e.target.closest("tr")?.querySelector(".urlin");
@@ -484,49 +688,46 @@ $("#pwrOff").onclick = () => powerCall("off");
 $("#pwrHardOff").onclick = () => powerCall("hard_off");
 $("#uidOn").onclick = () => uidCall("on");
 $("#uidOff").onclick = () => uidCall("off");
-$("#rackSave").onclick = async () => {
+$("#metaSave").onclick = async () => {
   if (!dlgIp) return;
-  const msg = $("#rackStatus"), val = $("#dlgRack").value.trim();
+  const msg = $("#metaStatus");
+  const name = $("#dlgName").value.trim(), note = $("#dlgNote").value.trim(), rack = $("#dlgRack").value.trim();
   msg.textContent = "Сохранение…";
-  const r = await api("/api/note", { ip: dlgIp, rack: val });
+  const r = await api("/api/note", { ip: dlgIp, name, note, rack });
   if (!r.ok) { msg.innerHTML = `<span class="bad">${esc(r.message || r.error || "Ошибка")}</span>`; return; }
-  const h = hosts.find(x => x.ip === dlgIp); if (h) h.rack = val;
-  refresh(); msg.textContent = "Стойка сохранена";
+  const h = hosts.find(x => x.ip === dlgIp); if (h) { h.name = name; h.note = note; h.rack = rack; }
+  await refresh();
+  msg.textContent = "Сохранено";
+  toast(`Сохранено: ${name || dlgIp}`);
 };
 $("#dlgClose").onclick = () => $("#dlg").close();
 $("#dlg").addEventListener("close", () => { dlgIp = null; $("#dlgPass").value = ""; uidState = undefined; ctlBusy = false; });
-$("#collectAllBtn").onclick = async () => { const r = await api("/api/collect", { all: true }); $("#msg").textContent = r.message || ""; refresh(); };
-$("#rows").addEventListener("click", e => { const b = e.target.closest(".bmcbtn"); if (b) openDlg(b.dataset.ip); });
+$("#collectAllBtn").onclick = () => collectAll();
 
-$("#scanBtn").onclick = async () => {
-  const t = $("#targets").value.trim();
-  const r = await api("/api/scan", { targets: t || null });
-  $("#msg").textContent = r.message || "";
-  refresh();
-};
-$("#rows").addEventListener("keydown", e => { if (e.key === "Enter" && e.target.classList.contains("note")) e.target.blur(); });
-$("#rows").addEventListener("change", e => {
-  if (e.target.classList.contains("note")) {
-    const { ip, f } = e.target.dataset, h = hosts.find(x => x.ip === ip);
-    if (h) h[f] = e.target.value;
-    api("/api/note", { ip, [f]: e.target.value });
-  }
-});
 $("#rows").addEventListener("click", async e => {
-  const b = e.target.closest(".del");
-  if (!b) return;
-  if (b.dataset.armed) { await api("/api/delete", { ip: b.dataset.ip }); refresh(); }
-  else { b.dataset.armed = 1; b.textContent = "удалить?"; setTimeout(() => { delete b.dataset.armed; b.textContent = "✕"; }, 3000); }
+  const del = e.target.closest(".del");
+  if (del) {
+    e.stopPropagation();
+    if (del.dataset.armed) { await api("/api/delete", { ip: del.dataset.ip }); toast("Сервер удалён"); refresh(); }
+    else { del.dataset.armed = 1; del.textContent = "удалить?"; setTimeout(() => { delete del.dataset.armed; del.textContent = "✕"; }, 3000); }
+    return;
+  }
+  if (e.target.closest("a")) return;
+  const open = e.target.closest(".bmcbtn");
+  const row = e.target.closest("tr[data-ip]");
+  if (open) openDlg(open.dataset.ip);
+  else if (row) openDlg(row.dataset.ip);
 });
+$("#scanBtn").onclick = () => { const t = $("#targets").value.trim(); scanNow(t || null); };
 document.querySelectorAll("th[data-k]").forEach(th => th.onclick = () => {
   const k = th.dataset.k; sortDir = sortKey === k ? -sortDir : 1; sortKey = k; render();
 });
 $("#exportBtn").onclick = async () => {
-  const cols = ["ip", "name", "rack", "note", "mac", "vendor", "product", "online", "last_seen"];
+  const cols = ["ip", "name", "rack", "note", "mac", "host_ip", "vendor", "product", "online", "last_seen"];
   const csv = [cols.join(",")].concat(hosts.map(h =>
     cols.map(c => `"${String(c === "last_seen" ? fmt(h[c]) : h[c] ?? "").replace(/"/g, '""')}"`).join(","))).join("\n");
-  try { await navigator.clipboard.writeText(csv); $("#msg").textContent = "CSV скопирован в буфер обмена."; }
-  catch { $("#msg").textContent = "Не удалось скопировать: используйте GET /api/hosts"; }
+  try { await navigator.clipboard.writeText(csv); toast("CSV скопирован в буфер обмена."); }
+  catch { toast("Не удалось скопировать: используйте GET /api/hosts", true); }
 };
 // --- коммутаторы ---
 const fmtBytes = n => { n = +n || 0; const u = ["Б", "КБ", "МБ", "ГБ", "ТБ"]; let i = 0; while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; } return n.toFixed(i ? 1 : 0) + " " + u[i]; };
@@ -542,7 +743,7 @@ function renderSwitches() {
     setSel("#swPrivProto", swDefaults.snmp_priv_proto);
     swProtoInit = true;
   }
-  $("#swRows").innerHTML = switches.length ? switches.map(s => {
+  setHtml($("#swRows"), switches.length ? switches.map(s => {
     const busy = swPolling.includes(s.id);
     const name = s.name || s.sys_name || s.ip;
     const model = s.model || "";
@@ -556,7 +757,7 @@ function renderSwitches() {
       <td class="wrapc sw-status">${busy ? '<span class="spin"></span>опрос…' : s.last_error ? `<span class="bad" title="${esc(s.last_error)}">⚠ ${esc(s.last_error).slice(0, 80)}</span>` : s.last_seen ? esc(ago(s.last_seen)) : '<span class="muted">не опрашивался</span>'}</td>
       <td><div class="row" style="flex-wrap:nowrap"><button class="ghost sm swPorts" data-id="${s.id}">Порты</button><button class="ghost sm swPoll" data-id="${s.id}" ${busy ? "disabled" : ""}>Опросить</button><button class="del swDel" data-id="${s.id}" title="Удалить коммутатор">${swArmed === s.id ? "удалить?" : "✕"}</button></div></td>
     </tr>`;
-  }).join("") : '<tr><td colspan="6" class="muted">Коммутаторов пока нет — нажмите «Добавить коммутатор».</td></tr>';
+  }).join("") : '<tr><td colspan="6" class="muted empty-cell">Коммутаторов пока нет — нажмите «Добавить коммутатор».</td></tr>');
 }
 function syncSwVer() {
   const v3 = $("#swVer").value === "3";
@@ -693,14 +894,15 @@ async function openSwPorts(id) {
 $("#swDlgClose").onclick = () => $("#swDlg").close();
 
 // --- навигация по разделам ---
+const PAGES = ["overview", "servers", "racks", "switches", "iso", "history"];
 function setPage(page) {
+  if (!PAGES.includes(page)) page = "servers";
   document.querySelectorAll(".navbtn").forEach(b => b.classList.toggle("on", b.dataset.page === page));
-  $("#pageServers").hidden = page !== "servers";
-  $("#pageSwitches").hidden = page !== "switches";
+  PAGES.forEach(p => { const el = $("#page" + p[0].toUpperCase() + p.slice(1)); if (el) el.hidden = p !== page; });
   try { localStorage.setItem("ipmi_page", page); } catch { }
 }
 document.querySelectorAll(".navbtn").forEach(b => b.onclick = () => setPage(b.dataset.page));
-try { if (localStorage.getItem("ipmi_page") === "switches") setPage("switches"); } catch { }
+try { const p = localStorage.getItem("ipmi_page"); if (p && PAGES.includes(p)) setPage(p); } catch { }
 
 refresh();
 refreshIsoLib();
