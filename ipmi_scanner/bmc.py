@@ -820,3 +820,216 @@ def media(host: str, username: str, password: str, op: str, url: str | None = No
     except Exception:
         pass
     return rf_res if rf_res is not None else {"error": rf_err or "у BMC нет виртуального CD/DVD"}
+
+
+# ---------------------------------------------------------------- питание и индикатор UID
+
+_POWER_MESSAGES = {
+    "on": "Команда включения отправлена",
+    "off": "Команда мягкого выключения отправлена (ACPI)",
+    "hard_off": "Команда жёсткого выключения отправлена",
+    "reset": "Команда перезагрузки отправлена",
+}
+
+
+def _norm_power_state(value) -> str | None:
+    s = str(value or "").strip().lower()
+    return {"on": "On", "off": "Off"}.get(s)
+
+
+def _rf_system(get) -> tuple[str, dict]:
+    root = get("/redfish/v1/")
+    members = get(_link(root, "Systems") or "/redfish/v1/Systems").get("Members") or []
+    path = next((m.get("@odata.id") for m in members if isinstance(m, dict) and m.get("@odata.id")), None)
+    if not path:
+        raise Unavailable("BMC не вернул систему Redfish")
+    return path, get(path)
+
+
+def _power_redfish(host: str, auth: str, timeout: float, action: str) -> tuple[str | None, bool]:
+    """Возвращает (состояние питания, пришлось ли вместо мягкого выключения делать жёсткое)."""
+    get = lambda p: _rf_call(host, "GET", p, auth, timeout)  # noqa: E731
+    path, sysd = _rf_system(get)
+    target = ((sysd.get("Actions") or {}).get("#ComputerSystem.Reset") or {}).get("target")
+    if not target:
+        raise Unavailable("BMC не поддерживает управление питанием через Redfish")
+    reset_types = {
+        "on": ["On"],
+        "off": ["GracefulShutdown", "ForceOff"],
+        "hard_off": ["ForceOff"],
+        "reset": ["ForceRestart", "PowerCycle", "GracefulRestart"],
+    }[action]
+    last_err = ""
+    chosen = reset_types[0]
+    sent = False
+    for rt in reset_types:
+        try:
+            _rf_call(host, "POST", target, auth, timeout, {"ResetType": rt})
+            chosen, sent = rt, True
+            break
+        except AuthError:
+            raise
+        except Unavailable as e:
+            last_err = str(e)
+    if not sent:
+        raise Unavailable(last_err or "BMC отклонил команду питания")
+    state = None
+    try:
+        state = _norm_power_state(get(path).get("PowerState"))
+    except Unavailable:
+        pass
+    return state, action == "off" and chosen != "GracefulShutdown"
+
+
+_IPMI_POWER_CMD = {"on": "on", "off": "soft", "hard_off": "off", "reset": "reset"}
+
+
+def _ipmi_power_state(host: str, username: str, password: str, timeout: float) -> str | None:
+    try:
+        rc, out, _ = _ipmitool(host, username, password, ["chassis", "power", "status"], timeout)
+    except OSError:
+        return None
+    if rc != 0:
+        return None
+    m = re.search(r"Chassis Power is\s+(on|off)\b", out, re.I)
+    return _norm_power_state(m.group(1)) if m else None
+
+
+def power(host: str, username: str, password: str, action: str, timeout: float = 20.0) -> dict:
+    """Включение (on), мягкое выключение (off), жёсткое (hard_off), сброс (reset) через Redfish или IPMI."""
+    if action not in _POWER_MESSAGES:
+        return {"error": "action: on | off | hard_off | reset"}
+    auth = "Basic " + base64.b64encode(f"{username}:{password}".encode()).decode()
+    rf_err = ""
+    try:
+        state, forced = _power_redfish(host, auth, timeout, action)
+        message = _POWER_MESSAGES[action]
+        if forced:
+            message = "Мягкое выключение не поддерживается — отправлена команда жёсткого выключения"
+        return {"message": message, "power_state": state}
+    except AuthError:
+        return {"error": "Неверный логин или пароль (Redfish)"}
+    except Unavailable as e:
+        rf_err = str(e)
+    if not shutil.which("ipmitool"):
+        return {"error": f"Redfish: {rf_err}; ipmitool не установлен"}
+    try:
+        rc, _, err = _ipmitool(host, username, password,
+                               ["chassis", "power", _IPMI_POWER_CMD[action]], timeout)
+    except OSError as e:
+        return {"error": f"Не удалось запустить ipmitool: {e}"}
+    if rc != 0:
+        if any(x in err.lower() for x in _AUTH_MARKERS):
+            return {"error": "Неверный логин или пароль (IPMI)"}
+        detail = (err.strip().splitlines() or ["ошибка"])[-1][:200]
+        return {"error": f"Redfish: {rf_err}; IPMI: {detail}"}
+    return {"message": _POWER_MESSAGES[action],
+            "power_state": _ipmi_power_state(host, username, password, timeout)}
+
+
+def _uid_field(chassis: dict) -> bool | None:
+    if isinstance(chassis.get("LocationIndicatorActive"), bool):
+        return chassis["LocationIndicatorActive"]
+    led = chassis.get("IndicatorLED")
+    if isinstance(led, str) and led.strip():
+        return led.strip().lower() in ("lit", "blinking")
+    return None
+
+
+def _uid_redfish(host: str, auth: str, timeout: float, action: str) -> bool:
+    get = lambda p: _rf_call(host, "GET", p, auth, timeout)  # noqa: E731
+    root = get("/redfish/v1/")
+    c = _best_effort(lambda: _first_member(get, _link(root, "Chassis") or "/redfish/v1/Chassis"))
+    path = c.get("@odata.id")
+    if not path:
+        raise Unavailable("BMC не вернул шасси Redfish")
+    state = _uid_field(c)
+    if action == "status":
+        if state is None:
+            raise Unavailable("BMC не сообщает состояние UID через Redfish")
+        return state
+    want = action == "on"
+    if "LocationIndicatorActive" in c:
+        _rf_call(host, "PATCH", path, auth, timeout, {"LocationIndicatorActive": want})
+    elif "IndicatorLED" in c:
+        _rf_call(host, "PATCH", path, auth, timeout, {"IndicatorLED": "Lit" if want else "Off"})
+    else:
+        target = ((c.get("Actions") or {}).get("#Chassis.Identify") or {}).get("target")
+        if not target:
+            raise Unavailable("BMC не поддерживает UID через Redfish")
+        _rf_call(host, "POST", target, auth, timeout,
+                 {"IdentifyLEDState": "Lit" if want else "Off"})
+    try:
+        after = _uid_field(get(path))
+    except Unavailable:
+        after = None
+    return want if after is None else after
+
+
+def _ipmi_uid_state(host: str, username: str, password: str, timeout: float) -> tuple[bool | None, str]:
+    """Состояние UID из Get Chassis Status (byte 3: bit6 — поддержка, bits 5:4 — состояние)."""
+    rc, out, err = _ipmitool(host, username, password, ["raw", "0x00", "0x01"], timeout)
+    if rc != 0:
+        return None, (err.strip().splitlines() or ["ошибка"])[-1][:200]
+    try:
+        data = [int(x, 16) for x in out.split()]
+    except ValueError:
+        return None, "неожиданный ответ IPMI"
+    if len(data) < 3 or not (data[2] & 0x40):
+        return None, ""
+    return ((data[2] >> 4) & 0x03) != 0, ""
+
+
+def uid(host: str, username: str, password: str, action: str = "status", timeout: float = 20.0) -> dict:
+    """Чтение и переключение индикатора UID (Identify LED) через Redfish или IPMI."""
+    if action not in ("status", "on", "off"):
+        return {"error": "action: status | on | off"}
+    auth = "Basic " + base64.b64encode(f"{username}:{password}".encode()).decode()
+    rf_err = ""
+    try:
+        state = _uid_redfish(host, auth, timeout, action)
+        return {"uid": state, "message": "UID включён" if state else "UID выключен"}
+    except AuthError:
+        return {"error": "Неверный логин или пароль (Redfish)"}
+    except Unavailable as e:
+        rf_err = str(e)
+    if not shutil.which("ipmitool"):
+        return {"error": f"Redfish: {rf_err}; ipmitool не установлен"}
+    if action == "status":
+        try:
+            state, err = _ipmi_uid_state(host, username, password, timeout)
+        except OSError as e:
+            return {"error": f"Не удалось запустить ipmitool: {e}"}
+        if err:
+            if any(x in err.lower() for x in _AUTH_MARKERS):
+                return {"error": "Неверный логин или пароль (IPMI)"}
+            return {"error": f"Redfish: {rf_err}; IPMI: {err}"}
+        if state is None:
+            return {"uid": None, "message": "BMC не сообщает состояние UID"}
+        return {"uid": state, "message": "UID включён" if state else "UID выключен"}
+    try:
+        rc, _, err = _ipmitool(host, username, password,
+                               ["chassis", "identify", "force" if action == "on" else "0"], timeout)
+        temporary = False
+        if rc != 0 and action == "on":
+            rc, _, err = _ipmitool(host, username, password, ["chassis", "identify", "255"], timeout)
+            temporary = rc == 0
+    except OSError as e:
+        return {"error": f"Не удалось запустить ipmitool: {e}"}
+    if rc != 0:
+        if any(x in err.lower() for x in _AUTH_MARKERS):
+            return {"error": "Неверный логин или пароль (IPMI)"}
+        detail = (err.strip().splitlines() or ["ошибка"])[-1][:200]
+        return {"error": f"Redfish: {rf_err}; IPMI: {detail}"}
+    state = None
+    try:
+        state, _ = _ipmi_uid_state(host, username, password, timeout)
+    except OSError:
+        pass
+    if state is None:
+        state = action == "on"
+    if temporary:
+        message = "UID включён временно (255 с: BMC не поддерживает длительное включение)"
+    else:
+        message = "UID включён" if state else "UID выключен"
+    return {"uid": state, "message": message}

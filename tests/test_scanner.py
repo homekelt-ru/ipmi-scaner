@@ -88,14 +88,17 @@ class ScanTest(unittest.TestCase):
             st.finish_scan(sid, ["127.0.0.1"], res)
             self.assertTrue(st.set_meta("127.0.0.1", name="  Стойка 3, DB-1 "))
             self.assertTrue(st.set_meta("127.0.0.1", note="диск заменён"))
+            self.assertTrue(st.set_meta("127.0.0.1", rack="  Стойка A "))
             h = st.hosts()[0]
-            self.assertEqual((h["name"], h["note"]), ("Стойка 3, DB-1", "диск заменён"))
+            self.assertEqual((h["name"], h["note"], h["rack"]),
+                             ("Стойка 3, DB-1", "диск заменён", "Стойка A"))
             self.assertNotIn("warnings", h)
             self.assertFalse(st.set_meta("9.9.9.9", name="x"))
-            sid = st.start_scan(["127.0.0.1"])  # повторный скан не стирает название и комментарий
+            sid = st.start_scan(["127.0.0.1"])  # повторный скан не стирает название, комментарий и стойку
             st.finish_scan(sid, ["127.0.0.1"], res)
             h = st.hosts()[0]
-            self.assertEqual((h["name"], h["note"]), ("Стойка 3, DB-1", "диск заменён"))
+            self.assertEqual((h["name"], h["note"], h["rack"]),
+                             ("Стойка 3, DB-1", "диск заменён", "Стойка A"))
 
     def test_storage_online_offline(self):
         with tempfile.TemporaryDirectory() as d:

@@ -203,6 +203,22 @@ class ScanService:
             with self._clock:
                 self._installing.discard(ip)
 
+    def power(self, ip: str, action: str) -> dict:
+        creds = self.creds_for(ip)
+        if not creds:
+            return {"error": "Не заданы логин и пароль"}
+        log.info("Питание %s: %s", ip, action)
+        res = bmc.power(ip, creds[0], creds[1], action, timeout=self.cfg.bmc.timeout)
+        if "error" not in res and res.get("power_state"):
+            self.storage.set_power_state(ip, res["power_state"])
+        return res
+
+    def uid(self, ip: str, action: str) -> dict:
+        creds = self.creds_for(ip)
+        if not creds:
+            return {"error": "Не заданы логин и пароль"}
+        return bmc.uid(ip, creds[0], creds[1], action, timeout=self.cfg.bmc.timeout)
+
     def collect_async(self, ips: list[str]) -> tuple[bool, str]:
         """Сбор данных с BMC в фоне: по одной попытке входа на каждый."""
         with self._clock:

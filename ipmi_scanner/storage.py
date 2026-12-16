@@ -201,7 +201,8 @@ class Storage:
         for name, ddl in (("info", "TEXT"), ("info_at", "REAL"), ("info_error", "TEXT"),
                           ("name", "TEXT NOT NULL DEFAULT ''"),
                           ("host_ip", "TEXT"), ("host_mask", "TEXT"), ("host_gw", "TEXT"),
-                          ("host_dns", "TEXT"), ("host_hostname", "TEXT")):
+                          ("host_dns", "TEXT"), ("host_hostname", "TEXT"),
+                          ("rack", "TEXT NOT NULL DEFAULT ''")):
             if name not in cols:
                 self.db.execute(f"ALTER TABLE hosts ADD COLUMN {name} {ddl}")
         self.db.execute("CREATE INDEX IF NOT EXISTS idx_mac_table_mac ON mac_table(mac)")
@@ -309,13 +310,16 @@ class Storage:
             res.setdefault(bmc, []).append(d)
         return res
 
-    def set_meta(self, ip: str, name: str | None = None, note: str | None = None) -> bool:
-        """Название и комментарий сервера; None — поле не менять."""
+    def set_meta(self, ip: str, name: str | None = None, note: str | None = None,
+                 rack: str | None = None) -> bool:
+        """Название, комментарий и стойка сервера; None — поле не менять."""
         sets, args = [], []
         if name is not None:
             sets.append("name=?"); args.append(name.strip()[:100])
         if note is not None:
             sets.append("note=?"); args.append(note.strip()[:500])
+        if rack is not None:
+            sets.append("rack=?"); args.append(rack.strip()[:60])
         with self._lock:
             if not sets:
                 return self.db.execute("SELECT 1 FROM hosts WHERE ip=?", (ip,)).fetchone() is not None
@@ -643,6 +647,25 @@ class Storage:
                     "UPDATE hosts SET info=?, info_at=?, info_error=NULL WHERE ip=?",
                     (json.dumps(info, ensure_ascii=False), time.time(), ip),
                 )
+            self.db.commit()
+
+    def set_power_state(self, ip: str, state: str) -> None:
+        """Быстро обновить состояние питания в уже собранной информации о сервере."""
+        with self._lock:
+            row = self.db.execute("SELECT info FROM hosts WHERE ip=?", (ip,)).fetchone()
+            if not row or not row["info"]:
+                return
+            try:
+                info = json.loads(row["info"])
+            except ValueError:
+                return
+            if not isinstance(info, dict):
+                return
+            sysd = info.setdefault("system", {})
+            if isinstance(sysd, dict):
+                sysd["power_state"] = state
+            self.db.execute("UPDATE hosts SET info=? WHERE ip=?",
+                            (json.dumps(info, ensure_ascii=False), ip))
             self.db.commit()
 
     def scans(self, limit: int = 20) -> list[dict]:

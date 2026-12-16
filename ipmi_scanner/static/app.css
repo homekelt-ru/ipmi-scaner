@@ -189,6 +189,11 @@ td.wrapc { white-space: normal; }
 tr.offline .dot { background: var(--muted); box-shadow: none; }
 .srv { min-width: 230px; }
 .srv .note { display: block; width: 100%; }
+.rackcell { min-width: 130px; }
+.rackcell input.note { min-width: 110px; }
+.hosts-table tr.rack-head td { background: var(--panel-2); border-bottom: 1px solid var(--line); padding: 7px 12px; font-size: 12.5px; }
+.hosts-table tr.rack-head:hover td { background: var(--panel-2); }
+.tbl-head select { max-width: 210px; padding: 7px 10px; }
 .hw { min-width: 200px; }
 .hw b { font-weight: 600; }
 .hw .sub { line-height: 1.4; }
@@ -301,6 +306,10 @@ fieldset .dlg-actions { margin-top: 10px; margin-bottom: 8px; }
 .inline-msg:empty { display: none; }
 .dlg-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
 .check-row { display: flex; gap: 8px; align-items: center; font-size: 13px; margin-bottom: 12px; cursor: pointer; }
+.ctl-row { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; margin-bottom: 8px; }
+.ctl-row:last-of-type { margin-bottom: 0; }
+.ctl-row .pill { height: 26px; }
+#ctlBox .field-note { margin-bottom: 0; }
 .info { background: var(--accent-soft); border: 1px solid color-mix(in srgb, var(--accent) 22%, transparent); border-radius: 10px; padding: 10px 12px; margin-bottom: 12px; font-size: 12.5px; line-height: 1.5; }
 .info ul { margin: 4px 0 0; padding-left: 18px; }
 .warnbox { border: 1px solid color-mix(in srgb, var(--warn) 45%, transparent); background: var(--warn-soft); border-radius: 10px; padding: 10px 12px; margin: 0 0 12px; color: var(--warn); display: flex; gap: 8px; align-items: flex-start; font-size: 12.5px; }

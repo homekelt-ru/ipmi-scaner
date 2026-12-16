@@ -199,6 +199,32 @@ def make_handler(cfg: Config, storage: Storage, service: ScanService):
             self._json({"ok": ok, "message": res.get("error") or res.get("message", ""),
                         "media": res.get("media", []), "url": url, "manual_smb": res.get("manual_smb")}, 200 if ok else 502)
 
+        def _power(self, body: dict) -> None:
+            ip, action = str(body.get("ip", "")), body.get("action")
+            if not storage.host_exists(ip):
+                self._json({"ok": False, "message": "Хост не найден"}, 404)
+                return
+            if action not in ("on", "off", "hard_off", "reset"):
+                self._json({"ok": False, "message": "action: on | off | hard_off | reset"}, 400)
+                return
+            res = service.power(ip, action)
+            ok = "error" not in res
+            self._json({"ok": ok, "message": res.get("error") or res.get("message", ""),
+                        "power_state": res.get("power_state")}, 200 if ok else 502)
+
+        def _uid(self, body: dict) -> None:
+            ip, action = str(body.get("ip", "")), body.get("action") or "status"
+            if not storage.host_exists(ip):
+                self._json({"ok": False, "message": "Хост не найден"}, 404)
+                return
+            if action not in ("status", "on", "off"):
+                self._json({"ok": False, "message": "action: status | on | off"}, 400)
+                return
+            res = service.uid(ip, action)
+            ok = "error" not in res
+            self._json({"ok": ok, "message": res.get("error") or res.get("message", ""),
+                        "uid": res.get("uid")}, 200 if ok else 502)
+
         def _autoinstall(self, body: dict) -> None:
             ip = str(body.get("ip", ""))
             if not storage.host_exists(ip):
@@ -374,11 +400,13 @@ def make_handler(cfg: Config, storage: Storage, service: ScanService):
                 ok, msg = service.start_async(targets or None)
                 self._json({"ok": ok, "message": msg}, 200 if ok else 409)
             elif path == "/api/note":
-                name, note = body.get("name"), body.get("note")
+                name, note, rack = body.get("name"), body.get("note"), body.get("rack")
                 ok = storage.set_meta(str(body.get("ip", "")), name if isinstance(name, str) else None,
-                                      note if isinstance(note, str) else None)
+                                      note if isinstance(note, str) else None,
+                                      rack if isinstance(rack, str) else None)
                 self._json({"ok": ok}, 200 if ok else 404)
             elif path in ("/api/creds", "/api/collect", "/api/media", "/api/autoinstall", "/api/tunnel",
+                          "/api/power", "/api/uid",
                           "/api/switches", "/api/switches/delete", "/api/switches/poll",
                           "/api/hostnet", "/api/resolve"):
                 # без пароля панели принимать пароли BMC и SNMP можно только на loopback
@@ -391,6 +419,10 @@ def make_handler(cfg: Config, storage: Storage, service: ScanService):
                     self._media(body)
                 elif path == "/api/autoinstall":
                     self._autoinstall(body)
+                elif path == "/api/power":
+                    self._power(body)
+                elif path == "/api/uid":
+                    self._uid(body)
                 elif path == "/api/tunnel":
                     self._tunnel(body)
                 elif path == "/api/switches":

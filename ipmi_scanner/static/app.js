@@ -3,6 +3,7 @@ const esc = v => String(v ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt
 const fmtShort = t => t ? new Date(t * 1000).toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "—";
 const fmt = t => t ? new Date(t * 1000).toLocaleString("ru-RU") : "—";
 let collecting = [], defaultCreds = false, dlgIp = null;
+let uidState, ctlBusy = false;
 let hosts = [], sortKey = "ip", sortDir = 1, wasRunning = false;
 let switches = [], swPolling = [], swDefaults = {}, swArmed = null, swProtoInit = false;
 
@@ -44,18 +45,36 @@ function authTitle(i) {
   return "Методы аутентификации IPMI 1.5: " + (m.join(", ") || "RMCP+ (только 2.0)");
 }
 let vendorFilter = null;
-const searchText = h => [h.ip, h.mac, h.host_ip, h.host_hostname, h.name, h.note, vendorOf(h), modelOf(h), h.info?.system?.serial, h.info?.system?.hostname, ...(h.addresses || []).map(a => a.mac), ...(h.links || []).map(l => l.switch_name + " " + l.port_name)].join(" ").toLowerCase();
+const searchText = h => [h.ip, h.mac, h.host_ip, h.host_hostname, h.name, h.rack, h.note, vendorOf(h), modelOf(h), h.info?.system?.serial, h.info?.system?.hostname, ...(h.addresses || []).map(a => a.mac), ...(h.links || []).map(l => l.switch_name + " " + l.port_name)].join(" ").toLowerCase();
+
+function renderRackOptions() {
+  const racks = [...new Set(hosts.map(h => (h.rack || "").trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b, "ru"));
+  const sel = $("#rackFilter"), cur = sel.value;
+  sel.innerHTML = '<option value="">Все стойки</option>' +
+    racks.map(r => `<option value="${esc(r)}">${esc(r)}</option>`).join("") +
+    '<option value="__none__">Без стойки</option>';
+  sel.value = [...sel.options].some(o => o.value === cur) ? cur : "";
+  $("#rackList").innerHTML = racks.map(r => `<option value="${esc(r)}"></option>`).join("");
+  return sel.value;
+}
 
 function render() {
   const q = $("#q").value.trim().toLowerCase(), only = $("#onlyOnline").checked;
-  const shown = hosts.filter(h => (!only || h.online) && (!vendorFilter || (vendorOf(h) || "неизвестно") === vendorFilter) && (!q || searchText(h).includes(q)));
-  const sorted = [...shown].sort((a, b) => {
+  const rackSel = renderRackOptions();
+  const rackOf = h => (h.rack || "").trim();
+  const shown = hosts.filter(h => (!only || h.online) && (!vendorFilter || (vendorOf(h) || "неизвестно") === vendorFilter) &&
+    (!rackSel || (rackSel === "__none__" ? !rackOf(h) : rackOf(h) === rackSel)) &&
+    (!q || searchText(h).includes(q)));
+  const cmp = (a, b) => {
     let x = a[sortKey], y = b[sortKey];
     if (sortKey === "ip") { x = ipNum(x); y = ipNum(y); }
     return (x ?? "") > (y ?? "") ? sortDir : (x ?? "") < (y ?? "") ? -sortDir : 0;
-  });
+  };
+  const sorted = [...shown].sort(cmp);
+  const group = $("#groupRacks").checked;
+  if (group) sorted.sort((a, b) => (rackOf(a) || "\uffff").localeCompare(rackOf(b) || "\uffff", "ru") || cmp(a, b));
   $("#count").textContent = hosts.length ? `Показано ${shown.length} из ${hosts.length}` : "";
-  $("#rows").innerHTML = sorted.length ? sorted.map(h => {
+  const rowHtml = h => {
     const i = h.data.ipmi, rf = h.data.redfish;
     const ver = i && !i.completion_code ? [i.ipmi_v15 && "1.5", i.ipmi_v2 && "2.0"].filter(Boolean).join(" / ") : (i ? "?" : "ASF");
     const vendor = vendorOf(h), model = modelOf(h);
@@ -64,13 +83,30 @@ function render() {
     return `<tr class="${h.online ? "" : "offline"}">
       <td class="ipcell"><span class="dot" title="${h.online ? "в сети" : "не ответил в последнем скане"}"></span><a class="mono" href="https://${esc(h.ip)}/" target="_blank" rel="noopener">${esc(h.ip)}</a><div class="mono sub">${esc(h.mac || "")}</div>${h.host_ip ? `<div class="mono sub" title="host IPv4">host: ${esc(h.host_ip)}${h.host_hostname ? " · " + esc(h.host_hostname) : ""}</div>` : ""}${(h.links || []).filter(l => l.addr_role === "host").slice(0, 2).map(l => `<div class="sub" title="${esc(l.addr_mac)}${l.vlan ? " · VLAN " + l.vlan : ""}">⇄ ${esc(l.switch_name || l.switch_ip)} / ${esc(l.port_name)}${l.vlan ? " · VLAN " + l.vlan : ""}${l.is_uplink ? " (магистраль)" : ""}</div>`).join("")}</td>
       <td class="srv"><input class="note nm" data-f="name" data-ip="${esc(h.ip)}" value="${esc(h.name)}" maxlength="100" placeholder="название"><input class="note" data-f="note" data-ip="${esc(h.ip)}" value="${esc(h.note)}" maxlength="500" placeholder="комментарий"></td>
+      <td class="rackcell"><input class="note rack" data-f="rack" data-ip="${esc(h.ip)}" value="${esc(h.rack || "")}" maxlength="60" placeholder="—" list="rackList" autocomplete="off"></td>
       <td class="wrapc hw">${vendor || model ? `<div><b>${esc(vendor || "")}</b>${model && model !== vendor ? " " + esc(model.startsWith(vendor || "\0") ? model.slice(vendor.length).trim() : model) : ""}</div>` : '<span class="muted">—</span>'}${hwLines(h)}</td>
       <td title="${esc(authTitle(i))}"><div class="tags"><span class="pill info">IPMI ${esc(ver)}</span>${rf ? `<span class="pill" title="Redfish ${esc(rf.version || "")}">Redfish</span>` : ""}${i && i.auth_none ? '<span class="pill bad" title="BMC допускает вход без пароля">без пароля</span>' : ""}</div></td>
       <td><div class="bmccell"><div class="line"><button class="ghost sm bmcbtn" data-ip="${esc(h.ip)}">${busy ? "…" : h.info ? "Управление" : has ? "Собрать" : "Войти"}</button>${power ? `<span class="pill ${power === "On" ? "ok" : power === "Off" ? "off" : "warn"}">${esc(power)}</span>` : ""}</div>${h.info_error ? `<div class="err" title="${esc(h.info_error)}">⚠ ${esc(h.info_error)}</div>` : ""}</div></td>
       <td title="Впервые: ${esc(fmt(h.first_seen))}&#10;Последний ответ: ${esc(fmt(h.last_seen))}">${esc(ago(h.last_seen))}</td>
       <td><button class="del" data-ip="${esc(h.ip)}" title="Удалить из списка">✕</button></td>
     </tr>`;
-  }).join("") : `<tr><td colspan="7" class="muted">${hosts.length ? "Ничего не найдено по фильтру." : "Пока ничего не найдено. Запустите скан."}</td></tr>`;
+  };
+  let rowsHtml;
+  if (!sorted.length) rowsHtml = `<tr><td colspan="8" class="muted">${hosts.length ? "Ничего не найдено по фильтру." : "Пока ничего не найдено. Запустите скан."}</td></tr>`;
+  else if (group) {
+    rowsHtml = "";
+    let curRack = null;
+    for (const h of sorted) {
+      const rk = rackOf(h);
+      if (rk !== curRack) {
+        curRack = rk;
+        const n = sorted.filter(x => rackOf(x) === rk).length;
+        rowsHtml += `<tr class="rack-head"><td colspan="8"><b>${esc(rk || "Без стойки")}</b> <span class="muted">· серверов: ${n}</span></td></tr>`;
+      }
+      rowsHtml += rowHtml(h);
+    }
+  } else rowsHtml = sorted.map(rowHtml).join("");
+  $("#rows").innerHTML = rowsHtml;
 
   const online = hosts.filter(h => h.online).length;
   const vendors = {};
@@ -84,6 +120,8 @@ function render() {
 $("#stats").addEventListener("click", e => { const b = e.target.closest(".vchip"); if (b) { vendorFilter = vendorFilter === b.dataset.v ? null : b.dataset.v; render(); } });
 $("#q").addEventListener("input", render);
 $("#onlyOnline").addEventListener("change", render);
+$("#rackFilter").addEventListener("change", render);
+$("#groupRacks").addEventListener("change", render);
 
 async function refresh() {
   const [st, h, sc, sw] = await Promise.all([api("/api/status"), api("/api/hosts"), api("/api/scans"), api("/api/switches")]);
@@ -112,12 +150,95 @@ async function refresh() {
     <td class="bad">${esc(s.error || "")}</td></tr>`).join("");
 }
 
+function syncCtlUI(h) {
+  const st = h?.info?.system?.power_state;
+  const p = $("#pwrState");
+  if (p) {
+    p.textContent = "Питание: " + (st === "On" ? "включён" : st === "Off" ? "выключен" : "неизвестно");
+    p.className = "pill " + (st === "On" ? "ok" : st === "Off" ? "off" : "warn");
+  }
+  const u = $("#uidState");
+  if (u) {
+    u.textContent = "UID: " + (uidState === true ? "включён" : uidState === false ? "выключен" : uidState === undefined ? "…" : "нет данных");
+    u.className = "pill " + (uidState === true ? "ok" : "off");
+  }
+  const can = !!(h && (h.has_creds || defaultCreds)) && !ctlBusy;
+  const set = (id, dis) => { const el = $(id); if (el) el.disabled = dis; };
+  set("#pwrOn", !can || st === "On");
+  set("#pwrReset", !can || st === "Off");
+  set("#pwrOff", !can || st === "Off");
+  set("#pwrHardOff", !can || st === "Off");
+  set("#uidOn", !can || uidState === true);
+  set("#uidOff", !can || uidState === false);
+}
+async function loadUid(ip) {
+  const h = hosts.find(x => x.ip === ip) || {};
+  uidState = undefined; syncCtlUI(h);
+  if (!(h.has_creds || defaultCreds)) { uidState = null; syncCtlUI(h); return; }
+  const r = await api("/api/uid", { ip, action: "status" });
+  if (dlgIp !== ip) return;
+  uidState = r.ok ? (r.uid === true ? true : r.uid === false ? false : null) : null;
+  if (!r.ok) $("#ctlMsg").innerHTML = `<span class="bad">${esc(r.message || r.error || "Ошибка")}</span>`;
+  syncCtlUI(h);
+}
+async function powerCall(action) {
+  const ip = dlgIp;
+  const h = hosts.find(x => x.ip === ip) || {};
+  const label = h.name ? h.name + " (" + ip + ")" : ip;
+  const ask = {
+    reset: `Перезагрузить сервер ${label}? Будет отправлен аппаратный сброс (Reset).`,
+    off: `Выключить сервер ${label}? Будет отправлена команда мягкого выключения (ACPI).`,
+    hard_off: `Снять питание с сервера ${label}? Несохранённые данные могут быть потеряны.`
+  }[action];
+  if (ask && !window.confirm(ask)) return;
+  if (!(await saveCreds())) return;
+  if (dlgIp !== ip) return;
+  ctlBusy = true; syncCtlUI(h);
+  $("#ctlMsg").innerHTML = '<span class="spin"></span>Отправляю команду…';
+  let r;
+  try { r = await api("/api/power", { ip, action }); } catch (e) { r = { ok: false, message: "Нет ответа от сервиса: " + e }; }
+  ctlBusy = false;
+  if (dlgIp !== ip) return;
+  if (!r.ok) {
+    $("#ctlMsg").innerHTML = `<span class="bad">${esc(r.message || r.error || "Ошибка")}</span>`;
+    syncCtlUI(hosts.find(x => x.ip === ip) || {});
+    return;
+  }
+  if (r.power_state) {
+    const hh = hosts.find(x => x.ip === ip);
+    if (hh && hh.info) { hh.info.system = hh.info.system || {}; hh.info.system.power_state = r.power_state; }
+  }
+  $("#ctlMsg").textContent = r.message || "Команда отправлена";
+  syncCtlUI(hosts.find(x => x.ip === ip) || {});
+  refresh();
+  setTimeout(() => { if (dlgIp === ip) api("/api/collect", { ip }).then(refresh); }, 2500);
+}
+async function uidCall(action) {
+  const ip = dlgIp;
+  if (!(await saveCreds())) return;
+  if (dlgIp !== ip) return;
+  ctlBusy = true; syncCtlUI(hosts.find(x => x.ip === ip) || {});
+  $("#ctlMsg").innerHTML = '<span class="spin"></span>Переключаю UID…';
+  let r;
+  try { r = await api("/api/uid", { ip, action }); } catch (e) { r = { ok: false, message: "Нет ответа от сервиса: " + e }; }
+  ctlBusy = false;
+  if (dlgIp !== ip) return;
+  if (!r.ok) {
+    $("#ctlMsg").innerHTML = `<span class="bad">${esc(r.message || r.error || "Ошибка")}</span>`;
+  } else {
+    uidState = r.uid === true ? true : r.uid === false ? false : null;
+    $("#ctlMsg").textContent = r.message || "";
+  }
+  syncCtlUI(hosts.find(x => x.ip === ip) || {});
+}
+
 function renderDlg() {
   if (!dlgIp) return;
   const h = hosts.find(x => x.ip === dlgIp); if (!h) return;
   const canVm = h.has_creds || defaultCreds;
   document.querySelectorAll('.tabs button:not([data-tab="tabInfo"])').forEach(b => b.disabled = !canVm);
   if (!canVm && curTab !== "tabInfo") showTab("tabInfo");
+  syncCtlUI(h);
   let html = "";
   if (h.info_error) html += `<div class="bad" style="margin-bottom:8px">${esc(h.info_error)}</div>`;
   if (collecting.includes(dlgIp)) html += '<div class="muted">Собираю данные…</div>';
@@ -197,11 +318,14 @@ function openDlg(ip) {
   $("#dlgPass").value = "";
   $("#dlgPass").placeholder = h.has_creds ? "сохранён — оставьте пустым" : (defaultCreds ? "пусто — стандартный" : "пароль");
   $("#dlgMsg").textContent = "";
+  $("#ctlMsg").textContent = ""; uidState = undefined; ctlBusy = false;
+  $("#dlgRack").value = h.rack || ""; $("#rackStatus").textContent = "";
   $("#vmStatus").textContent = ""; $("#isoUrl").value = ""; $("#isoBoot").checked = false;
   $("#aiMsg").innerHTML = ""; $("#aiPass").value = ""; $("#aiConfirm").checked = false; aiRestore();
   fillHostNet(h); $("#hnStatus").innerHTML = "";
   showTunnel(null); api("/api/tunnel", { ip, action: "status" }).then(r => { if (dlgIp === ip && r.open) showTunnel(r); });
   showTab("tabInfo"); loadIso(); renderDlg(); $("#dlg").showModal();
+  loadUid(ip);
 }
 async function saveCreds() {
   const user = $("#dlgUser").value.trim();
@@ -350,10 +474,26 @@ $("#dlgGo").onclick = async () => {
   if (!(await saveCreds())) return;
   const r = await api("/api/collect", { ip: dlgIp });
   $("#dlgMsg").textContent = r.message || ""; refresh();
+  if (dlgIp) loadUid(dlgIp);
 };
 $("#dlgForget").onclick = async () => { await api("/api/creds", { ip: dlgIp, clear: true }); $("#dlgUser").value = ""; $("#dlgMsg").textContent = "Логин удалён"; refresh(); };
+$("#pwrOn").onclick = () => powerCall("on");
+$("#pwrReset").onclick = () => powerCall("reset");
+$("#pwrOff").onclick = () => powerCall("off");
+$("#pwrHardOff").onclick = () => powerCall("hard_off");
+$("#uidOn").onclick = () => uidCall("on");
+$("#uidOff").onclick = () => uidCall("off");
+$("#rackSave").onclick = async () => {
+  if (!dlgIp) return;
+  const msg = $("#rackStatus"), val = $("#dlgRack").value.trim();
+  msg.textContent = "Сохранение…";
+  const r = await api("/api/note", { ip: dlgIp, rack: val });
+  if (!r.ok) { msg.innerHTML = `<span class="bad">${esc(r.message || r.error || "Ошибка")}</span>`; return; }
+  const h = hosts.find(x => x.ip === dlgIp); if (h) h.rack = val;
+  refresh(); msg.textContent = "Стойка сохранена";
+};
 $("#dlgClose").onclick = () => $("#dlg").close();
-$("#dlg").addEventListener("close", () => { dlgIp = null; $("#dlgPass").value = ""; });
+$("#dlg").addEventListener("close", () => { dlgIp = null; $("#dlgPass").value = ""; uidState = undefined; ctlBusy = false; });
 $("#collectAllBtn").onclick = async () => { const r = await api("/api/collect", { all: true }); $("#msg").textContent = r.message || ""; refresh(); };
 $("#rows").addEventListener("click", e => { const b = e.target.closest(".bmcbtn"); if (b) openDlg(b.dataset.ip); });
 
@@ -381,7 +521,7 @@ document.querySelectorAll("th[data-k]").forEach(th => th.onclick = () => {
   const k = th.dataset.k; sortDir = sortKey === k ? -sortDir : 1; sortKey = k; render();
 });
 $("#exportBtn").onclick = async () => {
-  const cols = ["ip", "name", "note", "mac", "vendor", "product", "online", "last_seen"];
+  const cols = ["ip", "name", "rack", "note", "mac", "vendor", "product", "online", "last_seen"];
   const csv = [cols.join(",")].concat(hosts.map(h =>
     cols.map(c => `"${String(c === "last_seen" ? fmt(h[c]) : h[c] ?? "").replace(/"/g, '""')}"`).join(","))).join("\n");
   try { await navigator.clipboard.writeText(csv); $("#msg").textContent = "CSV скопирован в буфер обмена."; }

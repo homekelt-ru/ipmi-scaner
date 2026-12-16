@@ -40,17 +40,19 @@
 
     <section class="panel tbl">
       <div class="tbl-head">
-        <input type="text" id="q" placeholder="Поиск: IP, MAC, название, модель…" autocomplete="off" spellcheck="false">
+        <input type="text" id="q" placeholder="Поиск: IP, MAC, название, модель, стойка…" autocomplete="off" spellcheck="false">
         <label class="check"><input type="checkbox" id="onlyOnline"> только в сети</label>
+        <select id="rackFilter" title="Фильтр по стойке"><option value="">Все стойки</option></select>
+        <label class="check"><input type="checkbox" id="groupRacks"> по стойкам</label>
         <span class="muted resultcount" id="count"></span>
       </div>
       <div class="table-wrap">
         <table class="hosts-table">
           <thead><tr>
-            <th data-k="ip">IP / MAC</th><th data-k="name">Сервер</th><th data-k="vendor">Оборудование</th>
+            <th data-k="ip">IP / MAC</th><th data-k="name">Сервер</th><th data-k="rack">Стойка</th><th data-k="vendor">Оборудование</th>
             <th>Протоколы</th><th>BMC</th><th data-k="last_seen">Опрос</th><th></th>
           </tr></thead>
-          <tbody id="rows"><tr><td colspan="7" class="muted empty-cell">Загрузка…</td></tr></tbody>
+          <tbody id="rows"><tr><td colspan="8" class="muted empty-cell">Загрузка…</td></tr></tbody>
         </table>
       </div>
     </section>
@@ -133,6 +135,22 @@
       <button class="ghost" id="dlgForget">Забыть логин</button>
     </div>
     <div id="dlgMsg" class="muted inline-msg"></div>
+    <fieldset id="ctlBox"><legend>Питание и UID</legend>
+      <div class="ctl-row">
+        <span class="pill off" id="pwrState">Питание: —</span>
+        <button class="sm" id="pwrOn" title="Включить сервер">Включить</button>
+        <button class="ghost sm" id="pwrReset" title="Аппаратный сброс (Reset)">Перезагрузить</button>
+        <button class="ghost sm" id="pwrOff" title="Мягкое выключение через ACPI">Выключить</button>
+        <button class="ghost sm" id="pwrHardOff" title="Жёсткое выключение — снять питание сразу">Жёстко</button>
+      </div>
+      <div class="ctl-row">
+        <span class="pill off" id="uidState" title="Индикатор UID (Identify LED)">UID: —</span>
+        <button class="ghost sm" id="uidOn" title="Включить индикатор UID">UID вкл</button>
+        <button class="ghost sm" id="uidOff" title="Выключить индикатор UID">UID выкл</button>
+      </div>
+      <div class="field-note" style="margin:8px 0 0">«Выключить» — мягкое выключение (ACPI), «Жёстко» — снять питание сразу. «Перезагрузить» — аппаратный сброс (Reset).</div>
+      <div id="ctlMsg" class="muted inline-msg" style="margin:8px 0 0"></div>
+    </fieldset>
     <fieldset><legend>Веб-интерфейс и консоль BMC</legend>
       <div class="field-note">Открывает веб-интерфейс BMC (iLO, iDRAC, …) через этот сервер — доступ к сети BMC с вашего компьютера не нужен. Дальше войдите в BMC и запустите HTML5-консоль.</div>
       <div class="dlg-actions">
@@ -156,6 +174,15 @@
         <button class="ghost" id="hnResolve" title="Определить MAC хостовых NIC через ARP и Redfish Systems/EthernetInterfaces">Определить MAC</button>
       </div>
       <div id="hnStatus" class="muted inline-msg"></div>
+    </fieldset>
+    <fieldset id="rackBox"><legend>Размещение</legend>
+      <div class="grid">
+        <label class="f"><span>Стойка</span><input id="dlgRack" type="text" list="rackList" maxlength="60" placeholder="например, Стойка 1" autocomplete="off" spellcheck="false"></label>
+      </div>
+      <div class="dlg-actions">
+        <button id="rackSave">Сохранить стойку</button>
+      </div>
+      <div id="rackStatus" class="muted inline-msg"></div>
     </fieldset>
   </div>
 
@@ -244,6 +271,7 @@
   <div id="swDlgBody" class="muted">Загрузка…</div>
 </dialog>
 
+<datalist id="rackList"></datalist>
 <script src="/static/app.js" defer></script>
 </body>
 </html>
