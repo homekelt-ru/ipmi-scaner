@@ -268,6 +268,81 @@ def host_nics(host: str, username: str, password: str, timeout: float, get=None)
     return out
 
 
+def _hex_bytes(text: str) -> list[int]:
+    try:
+        return [int(x, 16) for x in text.split()]
+    except ValueError:
+        return []
+
+
+def _valid_mac(data: list[int]) -> str | None:
+    if len(data) != 6 or any(b < 0 or b > 255 for b in data):
+        return None
+    if data[0] & 0x01:  # multicast/broadcast
+        return None
+    if data == [0] * 6 or data == [0xff] * 6:
+        return None
+    return ":".join(f"{b:02x}" for b in data)
+
+
+def parse_supermicro_lan1(text: str) -> str | None:
+    """LAN1 MAC из ответа Supermicro OEM 0x30 0x21: 10 байт, MAC — данные 5..10."""
+    data = _hex_bytes(text)
+    if len(data) >= 10:
+        return _valid_mac(data[4:10])
+    if len(data) == 6:
+        return _valid_mac(data)
+    return None
+
+
+def parse_supermicro_lan_macs(text: str) -> list[str]:
+    """Дополнительные System LAN (LAN2, LAN3, …) из ответа OEM 0x30 0x9f.
+
+    Первый байт — количество дополнительных MAC (или LAN) после LAN1; далее
+    идут MAC-адреса по 6 байт (LAN2, LAN3, …). Остальное может быть дополнено нулями.
+    """
+    data = _hex_bytes(text)
+    if len(data) < 7:
+        return []
+    avail = (len(data) - 1) // 6
+    count = data[0]
+    limit = count if 1 <= count <= avail else avail
+    out: list[str] = []
+    for i in range(limit):
+        mac = _valid_mac(data[1 + i * 6: 7 + i * 6])
+        if not mac:
+            break
+        out.append(mac)
+    return out
+
+
+def host_nics_ipmi(host: str, username: str, password: str, timeout: float) -> list[dict]:
+    """System LAN MAC-адреса (LAN1, LAN2, …) через OEM-команды Supermicro (X10 и новее)."""
+    if not shutil.which("ipmitool"):
+        return []
+    try:
+        rc, out, err = _ipmitool(host, username, password, ["raw", "0x30", "0x21"], timeout)
+    except OSError:
+        return []
+    if rc != 0:
+        if any(x in err.lower() for x in _AUTH_MARKERS):
+            raise AuthError()
+        return []
+    out_nics: list[dict] = []
+    lan1 = parse_supermicro_lan1(out)
+    if lan1:
+        out_nics.append({"mac": lan1, "name": "LAN1", "hostname": ""})
+    try:
+        rc2, out2, _ = _ipmitool(host, username, password, ["raw", "0x30", "0x9f"], timeout)
+    except OSError:
+        rc2, out2 = 1, ""
+    if rc2 == 0:
+        for n, mac in enumerate(parse_supermicro_lan_macs(out2), start=2):
+            if mac not in {x["mac"] for x in out_nics}:
+                out_nics.append({"mac": mac, "name": f"LAN{n}", "hostname": ""})
+    return out_nics
+
+
 # ---------------------------------------------------------------- ipmitool
 
 _AUTH_MARKERS = ("rakp", "invalid user name", "unauthorized name", "password invalid", "authentication")

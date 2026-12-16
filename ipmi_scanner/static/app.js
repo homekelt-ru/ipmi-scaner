@@ -270,8 +270,9 @@ function renderHostNetInfo(h) {
   const addrs = h.addresses || [], links = h.links || [];
   const parts = [];
   const hostMacs = addrs.filter(a => a.role === "host" && a.mac);
-  if (hostMacs.length) parts.push("MAC хоста: " + hostMacs.map(a => `<span class="mono">${esc(a.mac)}</span> <span class="muted">(${esc(a.source)})</span>`).join(", "));
-  else if (h.host_ip) parts.push('<span class="warn">MAC хоста ещё не определён — нажмите «Определить MAC».</span>');
+  const srcLabel = s => s === "ipmi" ? "System LAN / IPMI" : s === "redfish" ? "Redfish" : s;
+  if (hostMacs.length) parts.push("MAC хоста: " + hostMacs.map(a => `<span class="mono">${esc(a.mac)}</span> <span class="muted">(${esc(srcLabel(a.source))})</span>`).join(", "));
+  else if (h.host_ip || h.has_creds || defaultCreds) parts.push('<span class="warn">MAC хоста ещё не определён — нажмите «Определить MAC».</span>');
   const bmcMac = addrs.filter(a => a.role === "bmc" && a.mac);
   if (bmcMac.length) parts.push("MAC BMC: " + bmcMac.map(a => `<span class="mono">${esc(a.mac)}</span>`).join(", "));
   if (links.length) parts.push("Порты коммутаторов: " + links.slice(0, 6).map(l =>

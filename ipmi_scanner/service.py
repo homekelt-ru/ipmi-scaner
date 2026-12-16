@@ -245,6 +245,10 @@ class ScanService:
                 self.storage.set_info(ip, None, res["error"])
             else:
                 self.storage.set_info(ip, res, None)
+                try:
+                    self._discover_host_macs(ip, creds)
+                except Exception as e:
+                    log.debug("System LAN MAC %s: %s", ip, e)
         except Exception as e:
             log.exception("Сбор данных с %s", ip)
             self.storage.set_info(ip, None, f"Внутренняя ошибка: {type(e).__name__}")
@@ -314,11 +318,44 @@ class ScanService:
 
     # --- MAC хостов (ARP / Redfish) ---
 
+    def _discover_host_macs(self, bmc_ip: str, creds: tuple[str, str], row: dict | None = None) -> None:
+        """Сохраняет MAC сетевых карт сервера: Redfish EthernetInterfaces или System LAN через IPMI."""
+        row = row or self.storage.host_brief(bmc_ip)
+        host_ip = row.get("host_ip") or None
+        hostname = row.get("host_hostname") or row.get("name") or ""
+        bmc_mac = norm_mac(row.get("mac"))
+        nics: list[dict] = []
+        source = ""
+        try:
+            nics = bmc.host_nics(bmc_ip, creds[0], creds[1], timeout=self.cfg.bmc.timeout)
+            source = "redfish" if nics else ""
+        except Exception as e:
+            log.debug("Redfish host NIC %s: %s", bmc_ip, e)
+            nics = []
+        if not nics:
+            try:
+                nics = bmc.host_nics_ipmi(bmc_ip, creds[0], creds[1], timeout=self.cfg.bmc.timeout)
+                source = "ipmi" if nics else ""
+            except Exception as e:
+                log.debug("IPMI System LAN MAC %s: %s", bmc_ip, e)
+                nics = []
+        if not source:
+            return
+        for src in ("redfish", "ipmi"):
+            self.storage.clear_host_addresses(bmc_ip, "host", src)
+        for nic in nics:
+            mac = norm_mac(nic.get("mac"))
+            if not mac or (bmc_mac and mac == bmc_mac):
+                continue
+            self.storage.set_host_address(
+                bmc_ip, "host", mac, source, ip=host_ip,
+                hostname=nic.get("hostname") or hostname, replace=False)
+
     def resolve_hosts_async(self, ips: list[str] | None = None) -> tuple[bool, str]:
-        rows = self.storage.hosts_with_host_ip()
         if ips is not None:
-            wanted = set(ips)
-            rows = [r for r in rows if r["ip"] in wanted]
+            rows = self.storage.hosts_for_resolve(ips=ips)
+        else:
+            rows = self.storage.hosts_for_resolve(only_with_ip=True)
         if not rows:
             return False, "Нет серверов с назначенным IPv4"
         with self._clock:
@@ -341,24 +378,16 @@ class ScanService:
 
     def _resolve_host_row(self, row: dict) -> None:
         bmc_ip = row["ip"]
-        host_ip = row["host_ip"]
+        host_ip = row.get("host_ip") or None
         hostname = row.get("host_hostname") or row.get("name") or ""
         try:
-            mac = _arp_mac(host_ip)
-            if mac:
-                self.storage.set_host_address(bmc_ip, "host", mac, "arp", ip=host_ip, hostname=hostname)
+            if host_ip:
+                mac = _arp_mac(host_ip)
+                if mac:
+                    self.storage.set_host_address(bmc_ip, "host", mac, "arp", ip=host_ip, hostname=hostname)
             creds = self.creds_for(bmc_ip)
             if creds:
-                try:
-                    nics = bmc.host_nics(bmc_ip, creds[0], creds[1], timeout=self.cfg.bmc.timeout)
-                    # Redfish отдаёт актуальный список NIC — старые записи источника убираем
-                    self.storage.clear_host_addresses(bmc_ip, "host", "redfish")
-                    for nic in nics:
-                        self.storage.set_host_address(
-                            bmc_ip, "host", nic["mac"], "redfish", ip=host_ip,
-                            hostname=nic.get("hostname") or hostname, replace=False)
-                except Exception as e:
-                    log.debug("Redfish host NIC %s: %s", bmc_ip, e)
+                self._discover_host_macs(bmc_ip, creds, row)
             if row.get("mac"):
                 self.storage.set_host_address(bmc_ip, "bmc", row["mac"], "scan", ip=bmc_ip)
         except Exception:

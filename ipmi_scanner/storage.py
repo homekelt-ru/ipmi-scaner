@@ -363,7 +363,12 @@ class Storage:
                 (clean["host_ip"] or None, clean["host_mask"] or None, clean["host_gw"] or None,
                  clean["host_dns"] or None, clean["host_hostname"] or None, bmc_ip),
             )
-            self.db.execute("DELETE FROM host_addresses WHERE bmc_ip=? AND role='host'", (bmc_ip,))
+            # Строку с IPv4 хоста заменяем; найденные MAC сетевых карт сохраняем.
+            self.db.execute("DELETE FROM host_addresses WHERE bmc_ip=? AND role='host' AND mac IS NULL", (bmc_ip,))
+            self.db.execute(
+                "UPDATE host_addresses SET ip=? WHERE bmc_ip=? AND role='host' AND mac IS NOT NULL",
+                (clean["host_ip"] or None, bmc_ip),
+            )
             if clean["host_ip"]:
                 self.db.execute(
                     "INSERT INTO host_addresses (bmc_ip, role, ip, hostname, mac, source, first_seen, last_seen) "
@@ -424,6 +429,24 @@ class Storage:
                 "SELECT ip, mac, host_ip, host_hostname, name FROM hosts WHERE host_ip IS NOT NULL AND host_ip != ''"
             ).fetchall()
         return [dict(r) for r in rows]
+
+    def hosts_for_resolve(self, ips: list[str] | None = None, only_with_ip: bool = False) -> list[dict]:
+        with self._lock:
+            rows = self.db.execute("SELECT ip, mac, host_ip, host_hostname, name FROM hosts").fetchall()
+        out = [dict(r) for r in rows]
+        if only_with_ip:
+            out = [r for r in out if r.get("host_ip")]
+        if ips is not None:
+            wanted = set(ips)
+            out = [r for r in out if r["ip"] in wanted]
+        return out
+
+    def host_brief(self, ip: str) -> dict:
+        with self._lock:
+            row = self.db.execute(
+                "SELECT ip, mac, host_ip, host_hostname, name FROM hosts WHERE ip=?", (ip,)
+            ).fetchone()
+        return dict(row) if row else {}
 
     # --- коммутаторы ---
 

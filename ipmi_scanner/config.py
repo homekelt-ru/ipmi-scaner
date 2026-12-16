@@ -70,7 +70,7 @@ class SwitchConfig:
     priv_proto: str = "AES"
     priv_pass: str = ""
     uplink_macs: int = 8          # порт с таким числом MAC считается магистралью
-    resolve_hosts: bool = True    # определять MAC хостов по ARP/Redfish
+    resolve_hosts: bool = True    # определять MAC хостов по ARP/Redfish/IPMI System LAN
 
 
 @dataclass
