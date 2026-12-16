@@ -24,11 +24,22 @@ const vendorOf = h => h.info?.system?.manufacturer || h.vendor;
 const modelOf = h => h.info?.system?.model || h.product;
 function hwLines(h) {
   const s = h.info?.system || {}, out = [];
-  if (s.cpu_model) out.push((s.cpu_count ? s.cpu_count + " × " : "") + shortCpu(s.cpu_model));
-  if (s.memory_gib) out.push("ОЗУ " + fmtGiB(s.memory_gib));
-  if (h.info?.power_watts != null) out.push(`${h.info.power_watts} Вт · ${fmtShort(h.info_at)}`);
-  return out.map(x => `<div class="sub" title="${esc(x)}">${esc(x)}</div>`).join("");
+  if (s.memory_gib) out.push(fmtGiB(s.memory_gib));
+  if (s.cpu_model) out.push((s.cpu_count ? s.cpu_count + "× " : "") + shortCpu(s.cpu_model).replace(/^Intel Xeon /i, "").split(" @")[0]);
+  return out.length ? line(out.join(" · "), "sub", [out.join(" · "), s.cpu_model].filter(Boolean).join("\n")) : "";
 }
+function line(text, cls = "", title = text) {
+  return `<div class="clip ${cls}" title="${esc(title)}">${esc(text)}</div>`;
+}
+function hostNetwork(h) {
+  const links = [...(h.links || [])].sort((a,b) => Number(b.addr_role === "host") - Number(a.addr_role === "host"));
+  const host = [h.host_ip, h.host_hostname].filter(Boolean).join(" · ");
+  const ports = links.map(l => [l.port_name, l.switch_name || l.switch_ip, l.vlan && `VLAN ${l.vlan}`,
+    l.addr_role !== "host" && "BMC", l.is_uplink && "магистраль"].filter(Boolean).join(" · "));
+  const detail = ports.map((port, idx) => [port, links[idx].addr_mac].filter(Boolean).join(" · ")).join("\n");
+  return line(host || "—", host ? "" : "muted") + (ports.length ? line(ports[0], "sub", detail) : "");
+}
+const icon = d => `<svg aria-hidden="true" viewBox="0 0 24 24"><path d="${d}"/></svg>`;
 
 const ago = t => {
   if (!t) return "—";
@@ -128,8 +139,12 @@ function render() {
   const sorted = [...shown].sort(cmp);
   const group = $("#groupRacks").checked;
   if (group) sorted.sort((a, b) => (rackOf(a) || "\uffff").localeCompare(rackOf(b) || "\uffff", "ru") || cmp(a, b));
+  const byRack = sortKey === "rack";
+  $("#rackSort").hidden = !hosts.some(rackOf) && !byRack;
+  $("#rackSort").classList.toggle("sort-asc", byRack && sortDir > 0);
+  $("#rackSort").classList.toggle("sort-desc", byRack && sortDir < 0);
   document.querySelectorAll("th[data-k]").forEach(th => {
-    if (th.dataset.k === sortKey) th.setAttribute("aria-sort", sortDir > 0 ? "ascending" : "descending");
+    if (th.dataset.k === sortKey || (byRack && th.dataset.k === "name")) th.setAttribute("aria-sort", sortDir > 0 ? "ascending" : "descending");
     else th.removeAttribute("aria-sort");
     th.classList.toggle("sort-asc", th.dataset.k === sortKey && sortDir > 0);
     th.classList.toggle("sort-desc", th.dataset.k === sortKey && sortDir < 0);
@@ -144,36 +159,39 @@ function render() {
     const vendor = vendorOf(h), model = modelOf(h);
     const power = h.info?.system?.power_state;
     const busy = collecting.includes(h.ip);
-    const links = [...(h.links || [])].sort((a, b) => (a.addr_role === "host" ? 0 : 1) - (b.addr_role === "host" ? 0 : 1));
-    const netHtml = links.length ? links.slice(0, 2).map(l =>
-      `<div class="sub" title="${esc(l.addr_mac)}${l.vlan ? " · VLAN " + l.vlan : ""}">⇄ ${esc(l.switch_name || l.switch_ip)} / ${esc(l.port_name)}${l.vlan ? " · VLAN " + l.vlan : ""}${l.addr_role === "host" ? "" : " (BMC)"}${l.is_uplink ? " (магистраль)" : ""}</div>`).join("")
-      : '<span class="muted">—</span>';
+    const hardware = model?.startsWith(vendor) ? model : [vendor, model].filter(Boolean).join(" ");
+    const protocols = `IPMI ${ver}${rf ? " · Redfish" : ""}`;
+    const details = [authTitle(i), rf && `Redfish ${rf.version || ""}`].filter(Boolean).join("\n");
+    const watts = h.info?.power_watts;
+    const status = power === "On" ? "Вкл" : power === "Off" ? "Выкл" : power || "—";
+    const note = h.info_error ? `⚠ ${h.info_error}` : h.note;
     return `<tr data-ip="${esc(h.ip)}" class="${h.online ? "" : "offline"}">
       <td class="srvcell">
-        <div class="srvname"><span class="dot" aria-hidden="true"></span><b>${esc(h.name || "Без названия")}</b></div>
-        <div class="sub availability">${h.online ? "В сети" : "Нет ответа"}</div>
-        ${h.note ? `<div class="sub" title="${esc(h.note)}">${esc(h.note)}</div>` : ""}
-        ${h.info_error ? `<div class="err small" title="${esc(h.info_error)}">⚠ ${esc(h.info_error)}</div>` : ""}
+        <div class="srvname"><span class="dot" role="img" aria-label="${h.online ? "В сети" : "Нет ответа"}" title="${h.online ? "В сети" : "Нет ответа"}"></span><b class="clip" title="${esc(h.name)}">${esc(h.name || "Без названия")}</b></div>
+        <div class="sub clip" title="${esc([h.rack, h.info_error, h.note].filter(Boolean).join(" · "))}">${h.rack ? `<span class="pill rackpill">${esc(h.rack)}</span>` : ""}<span class="${h.info_error ? "bad" : ""}">${esc(note)}</span></div>
       </td>
       <td class="ipcell" data-label="BMC / IP">
         <a class="mono" href="https://${esc(h.ip)}/" target="_blank" rel="noopener">${esc(h.ip)}</a>
         <div class="mono sub">${esc(h.mac || "")}</div>
-        ${h.host_ip ? `<div class="mono sub" title="host IPv4">host: ${esc(h.host_ip)}${h.host_hostname ? " · " + esc(h.host_hostname) : ""}</div>` : ""}
       </td>
-      <td class="rackcell" data-label="Стойка">${h.rack ? `<span class="pill rackpill" title="${esc(h.rack)}">${esc(h.rack)}</span>` : '<span class="muted">—</span>'}</td>
-      <td class="wrapc hw" data-label="Оборудование">${vendor || model ? `<div><b>${esc(vendor || "")}</b>${model && model !== vendor ? " " + esc(model.startsWith(vendor || "\0") ? model.slice(vendor.length).trim() : model) : ""}</div>` : '<span class="muted">—</span>'}${hwLines(h)}</td>
-      <td class="netcell" data-label="Сеть / порт">${netHtml}</td>
-      <td data-label="Статус"><div class="statcell">
-        ${power ? `<span class="pill ${power === "On" ? "ok" : power === "Off" ? "off" : "warn"}">${power === "On" ? "Вкл" : power === "Off" ? "Выкл" : esc(power)}</span>` : '<span class="pill off">—</span>'}
-        <div class="tags" title="${esc(authTitle(i))}"><span class="pill info">IPMI ${esc(ver)}</span>${rf ? `<span class="pill" title="Redfish ${esc(rf.version || "")}">Redfish</span>` : ""}${i && i.auth_none ? '<span class="pill bad" title="BMC допускает вход без пароля">без пароля</span>' : ""}</div>
-        ${busy ? '<span class="muted sub"><span class="spin"></span>сбор…</span>' : ""}
+      <td class="hw" data-label="Оборудование">${line(hardware || "—")}${hwLines(h)}</td>
+      <td class="netcell" data-label="Хост / порт">${hostNetwork(h)}</td>
+      <td data-label="Питание">
+        <div class="power clip ${power === "On" ? "running" : ""}">${icon("M12 3v9m-5-7a9 9 0 1 0 10 0")}${esc(status)}
+          ${watts != null && !i?.auth_none ? `<span class="sub" title="${esc(fmtShort(h.info_at))}">${esc(watts)} Вт</span>` : ""}
+          ${i?.auth_none ? '<span class="bad" title="BMC допускает вход без пароля">без пароля</span>' : ""}
+        </div>
+        ${line(protocols, "sub protocols", [protocols, details].join("\n"))}
+      </td>
+      <td class="timecell" data-label="Опрос" title="Впервые: ${esc(fmt(h.first_seen))}&#10;Последний ответ: ${esc(fmt(h.last_seen))}">${busy ? '<span class="spin"></span>сбор…' : esc(ago(h.last_seen)).replace(" назад", '<span class="ago-tail"> назад</span>')}</td>
+      <td><div class="row host-actions">
+        <button class="del" data-ip="${esc(h.ip)}" aria-label="Удалить ${esc(h.ip)} из списка" title="Удалить из списка">${icon("M4 6h16M9 6V3h6v3m-9 0 1 15h10l1-15m-8 4v7m4-7v7")}</button>
+        <button class="bmcbtn" data-ip="${esc(h.ip)}" aria-label="Открыть карточку ${esc(h.ip)}" title="Открыть карточку">${icon("m9 5 7 7-7 7")}</button>
       </div></td>
-      <td class="timecell" data-label="Опрос" title="Впервые: ${esc(fmt(h.first_seen))}&#10;Последний ответ: ${esc(fmt(h.last_seen))}">${esc(ago(h.last_seen))}</td>
-      <td><div class="row host-actions"><button class="ghost sm bmcbtn" data-ip="${esc(h.ip)}" aria-label="Открыть карточку ${esc(h.ip)}">Открыть</button><button class="del" data-ip="${esc(h.ip)}" aria-label="Удалить ${esc(h.ip)} из списка" title="Удалить из списка">✕</button></div></td>
     </tr>`;
   };
   let rowsHtml;
-  if (!sorted.length) rowsHtml = `<tr><td colspan="8" class="muted empty-cell">${hosts.length ? "<strong>Нет совпадений</strong>Измените запрос или сбросьте фильтры." : "<strong>Список серверов пуст</strong>После сканирования здесь появятся найденные серверы."}</td></tr>`;
+  if (!sorted.length) rowsHtml = `<tr><td colspan="7" class="muted empty-cell">${hosts.length ? "<strong>Нет совпадений</strong>Измените запрос или сбросьте фильтры." : "<strong>Список серверов пуст</strong>После сканирования здесь появятся найденные серверы."}</td></tr>`;
   else if (group) {
     rowsHtml = "";
     let curRack = null;
@@ -182,7 +200,7 @@ function render() {
       if (rk !== curRack) {
         curRack = rk;
         const n = sorted.filter(x => rackOf(x) === rk).length;
-        rowsHtml += `<tr class="rack-head"><td colspan="8"><b>${esc(rk || "Без стойки")}</b> <span class="muted">· серверов: ${n}</span></td></tr>`;
+        rowsHtml += `<tr class="rack-head"><td colspan="7"><b>${esc(rk || "Без стойки")}</b> <span class="muted">· серверов: ${n}</span></td></tr>`;
       }
       rowsHtml += rowHtml(h);
     }
@@ -771,8 +789,10 @@ $("#rows").addEventListener("click", async e => {
   const del = e.target.closest(".del");
   if (del) {
     e.stopPropagation();
-    if (del.dataset.armed) { await api("/api/delete", { ip: del.dataset.ip }); toast("Сервер удалён"); refresh(); }
-    else { del.dataset.armed = 1; del.textContent = "удалить?"; setTimeout(() => { delete del.dataset.armed; del.textContent = "✕"; }, 3000); }
+    if (!await askConfirm(`Удалить сервер ${del.dataset.ip} из списка?`, "Удалить")) return;
+    const result = await api("/api/delete", { ip: del.dataset.ip }).catch(() => null);
+    if (!result?.ok) { toast(result?.message || "Не удалось удалить сервер", true); return; }
+    toast("Сервер удалён"); refresh();
     return;
   }
   if (e.target.closest("a")) return;
@@ -782,8 +802,9 @@ $("#rows").addEventListener("click", async e => {
   else if (row) openDlg(row.dataset.ip);
 });
 $("#scanBtn").onclick = () => { const t = $("#targets").value.trim(); scanNow(t || null); };
-document.querySelectorAll("th[data-k]").forEach(th => th.onclick = () => {
-  const k = th.dataset.k; sortDir = sortKey === k ? -sortDir : 1; sortKey = k; render();
+document.querySelectorAll("th[data-k]").forEach(th => th.onclick = e => {
+  const k = e.target.id === "rackSort" ? "rack" : th.dataset.k;
+  sortDir = sortKey === k ? -sortDir : 1; sortKey = k; render();
 });
 $("#exportBtn").onclick = async () => {
   const cols = ["ip", "name", "rack", "note", "mac", "host_ip", "vendor", "product", "online", "last_seen"];
