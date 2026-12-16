@@ -54,7 +54,21 @@ function rackGroups() {
     .map(name => ({ name, hosts: map.get(name).sort((a, b) => ipNum(a.ip) - ipNum(b.ip)) }));
 }
 
-function setHtml(el, html) { if (el && el.innerHTML !== html) el.innerHTML = html; }
+// Сериализация DOM меняет кавычки и пробелы. Сравниваем исходные шаблоны,
+// чтобы фоновое обновление не сбрасывало фокус и перетаскивание.
+const templates = new WeakMap();
+function setHtml(el, html) {
+  if (!el || templates.get(el) === html) return;
+  const active = document.activeElement;
+  const row = active?.closest("tr[data-ip]");
+  const restore = row && el.contains(row) && (active.matches("a") ? "a" : active.matches(".del") ? ".del" : ".bmcbtn");
+  el.innerHTML = html;
+  templates.set(el, html);
+  if (restore) {
+    const target = el.querySelector(`tr[data-ip="${CSS.escape(row.dataset.ip)}"] ${restore}`);
+    (target || $("#q")).focus({ preventScroll: true });
+  }
+}
 let toastTimer = null;
 function toast(text, bad = false) {
   const t = $("#toast"); if (!t || !text) return;
@@ -115,45 +129,51 @@ function render() {
   const group = $("#groupRacks").checked;
   if (group) sorted.sort((a, b) => (rackOf(a) || "\uffff").localeCompare(rackOf(b) || "\uffff", "ru") || cmp(a, b));
   document.querySelectorAll("th[data-k]").forEach(th => {
+    if (th.dataset.k === sortKey) th.setAttribute("aria-sort", sortDir > 0 ? "ascending" : "descending");
+    else th.removeAttribute("aria-sort");
     th.classList.toggle("sort-asc", th.dataset.k === sortKey && sortDir > 0);
     th.classList.toggle("sort-desc", th.dataset.k === sortKey && sortDir < 0);
   });
-  $("#count").textContent = hosts.length ? `Показано ${shown.length} из ${hosts.length}` : "";
+  const count = hosts.length ? `Показано ${shown.length} из ${hosts.length}` : "";
+  if ($("#count").textContent !== count) $("#count").textContent = count;
+  $("#resetFilters").hidden = !(q || only || group || rackSel || vendorSel);
+  $("#exportBtn").disabled = !hosts.length;
   const rowHtml = h => {
     const i = h.data.ipmi, rf = h.data.redfish;
     const ver = i && !i.completion_code ? [i.ipmi_v15 && "1.5", i.ipmi_v2 && "2.0"].filter(Boolean).join(" / ") : (i ? "?" : "ASF");
     const vendor = vendorOf(h), model = modelOf(h);
     const power = h.info?.system?.power_state;
-    const busy = collecting.includes(h.ip), has = h.has_creds || defaultCreds;
+    const busy = collecting.includes(h.ip);
     const links = [...(h.links || [])].sort((a, b) => (a.addr_role === "host" ? 0 : 1) - (b.addr_role === "host" ? 0 : 1));
     const netHtml = links.length ? links.slice(0, 2).map(l =>
       `<div class="sub" title="${esc(l.addr_mac)}${l.vlan ? " · VLAN " + l.vlan : ""}">⇄ ${esc(l.switch_name || l.switch_ip)} / ${esc(l.port_name)}${l.vlan ? " · VLAN " + l.vlan : ""}${l.addr_role === "host" ? "" : " (BMC)"}${l.is_uplink ? " (магистраль)" : ""}</div>`).join("")
       : '<span class="muted">—</span>';
     return `<tr data-ip="${esc(h.ip)}" class="${h.online ? "" : "offline"}">
       <td class="srvcell">
-        <div class="srvname"><span class="dot" title="${h.online ? "в сети" : "не ответил в последнем скане"}"></span><b>${esc(h.name || "Без названия")}</b></div>
+        <div class="srvname"><span class="dot" aria-hidden="true"></span><b>${esc(h.name || "Без названия")}</b></div>
+        <div class="sub availability">${h.online ? "В сети" : "Нет ответа"}</div>
         ${h.note ? `<div class="sub" title="${esc(h.note)}">${esc(h.note)}</div>` : ""}
         ${h.info_error ? `<div class="err small" title="${esc(h.info_error)}">⚠ ${esc(h.info_error)}</div>` : ""}
       </td>
-      <td class="ipcell">
+      <td class="ipcell" data-label="BMC / IP">
         <a class="mono" href="https://${esc(h.ip)}/" target="_blank" rel="noopener">${esc(h.ip)}</a>
         <div class="mono sub">${esc(h.mac || "")}</div>
         ${h.host_ip ? `<div class="mono sub" title="host IPv4">host: ${esc(h.host_ip)}${h.host_hostname ? " · " + esc(h.host_hostname) : ""}</div>` : ""}
       </td>
-      <td class="rackcell">${h.rack ? `<span class="pill rackpill" title="${esc(h.rack)}">${esc(h.rack)}</span>` : '<span class="muted">—</span>'}</td>
-      <td class="wrapc hw">${vendor || model ? `<div><b>${esc(vendor || "")}</b>${model && model !== vendor ? " " + esc(model.startsWith(vendor || "\0") ? model.slice(vendor.length).trim() : model) : ""}</div>` : '<span class="muted">—</span>'}${hwLines(h)}</td>
-      <td class="netcell">${netHtml}</td>
-      <td><div class="statcell">
+      <td class="rackcell" data-label="Стойка">${h.rack ? `<span class="pill rackpill" title="${esc(h.rack)}">${esc(h.rack)}</span>` : '<span class="muted">—</span>'}</td>
+      <td class="wrapc hw" data-label="Оборудование">${vendor || model ? `<div><b>${esc(vendor || "")}</b>${model && model !== vendor ? " " + esc(model.startsWith(vendor || "\0") ? model.slice(vendor.length).trim() : model) : ""}</div>` : '<span class="muted">—</span>'}${hwLines(h)}</td>
+      <td class="netcell" data-label="Сеть / порт">${netHtml}</td>
+      <td data-label="Статус"><div class="statcell">
         ${power ? `<span class="pill ${power === "On" ? "ok" : power === "Off" ? "off" : "warn"}">${power === "On" ? "Вкл" : power === "Off" ? "Выкл" : esc(power)}</span>` : '<span class="pill off">—</span>'}
         <div class="tags" title="${esc(authTitle(i))}"><span class="pill info">IPMI ${esc(ver)}</span>${rf ? `<span class="pill" title="Redfish ${esc(rf.version || "")}">Redfish</span>` : ""}${i && i.auth_none ? '<span class="pill bad" title="BMC допускает вход без пароля">без пароля</span>' : ""}</div>
         ${busy ? '<span class="muted sub"><span class="spin"></span>сбор…</span>' : ""}
       </div></td>
-      <td class="timecell" title="Впервые: ${esc(fmt(h.first_seen))}&#10;Последний ответ: ${esc(fmt(h.last_seen))}">${esc(ago(h.last_seen))}</td>
-      <td><div class="row" style="flex-wrap:nowrap"><button class="ghost sm bmcbtn" data-ip="${esc(h.ip)}">${busy ? "…" : h.info ? "Открыть" : has ? "Настроить" : "Войти"}</button><button class="del" data-ip="${esc(h.ip)}" title="Удалить из списка">✕</button></div></td>
+      <td class="timecell" data-label="Опрос" title="Впервые: ${esc(fmt(h.first_seen))}&#10;Последний ответ: ${esc(fmt(h.last_seen))}">${esc(ago(h.last_seen))}</td>
+      <td><div class="row host-actions"><button class="ghost sm bmcbtn" data-ip="${esc(h.ip)}" aria-label="Открыть карточку ${esc(h.ip)}">Открыть</button><button class="del" data-ip="${esc(h.ip)}" aria-label="Удалить ${esc(h.ip)} из списка" title="Удалить из списка">✕</button></div></td>
     </tr>`;
   };
   let rowsHtml;
-  if (!sorted.length) rowsHtml = `<tr><td colspan="8" class="muted empty-cell">${hosts.length ? "Ничего не найдено по фильтру." : "Пока ничего не найдено. Запустите скан."}</td></tr>`;
+  if (!sorted.length) rowsHtml = `<tr><td colspan="8" class="muted empty-cell">${hosts.length ? "<strong>Нет совпадений</strong>Измените запрос или сбросьте фильтры." : "<strong>Список серверов пуст</strong>После сканирования здесь появятся найденные серверы."}</td></tr>`;
   else if (group) {
     rowsHtml = "";
     let curRack = null;
@@ -244,12 +264,12 @@ function renderRacks() {
       <div class="rack-hosts">${g.hosts.map(h => {
         const st = h.info?.system?.power_state;
         const model = [vendorOf(h), modelOf(h)].filter(Boolean).join(" ");
-        return `<div class="rack-host ${h.online ? "" : "offline"}" draggable="true" data-ip="${esc(h.ip)}" title="Открыть карточку; перетащите в другую стойку">
+        return `<button class="rack-host ${h.online ? "" : "offline"}" draggable="true" data-ip="${esc(h.ip)}" title="Открыть карточку; перетащите в другую стойку">
           <span class="dot"></span>
-          <div class="rh-main"><div class="rh-name">${esc(h.name || "Без названия")}</div>
-            <div class="rh-sub">${esc(h.ip)}${model ? " · " + esc(model) : ""}</div></div>
+          <span class="rh-main"><span class="rh-name">${esc(h.name || "Без названия")}</span>
+            <span class="rh-sub">${esc(h.ip)} · ${h.online ? "В сети" : "Нет ответа"}${model ? " · " + esc(model) : ""}</span></span>
           ${st ? `<span class="pill ${st === "On" ? "ok" : st === "Off" ? "off" : "warn"}">${st === "On" ? "Вкл" : st === "Off" ? "Выкл" : esc(st)}</span>` : ""}
-        </div>`;
+        </button>`;
       }).join("")}</div>
     </section>`;
   }).join(""));
@@ -280,6 +300,12 @@ $("#onlyOnline").addEventListener("change", render);
 $("#rackFilter").addEventListener("change", render);
 $("#vendorFilter").addEventListener("change", render);
 $("#groupRacks").addEventListener("change", render);
+$("#resetFilters").onclick = () => {
+  $("#q").value = $("#rackFilter").value = $("#vendorFilter").value = "";
+  $("#onlyOnline").checked = $("#groupRacks").checked = false;
+  render();
+  $("#q").focus();
+};
 $("#overviewRacks").addEventListener("click", e => { if (e.target.closest("[data-open-racks]")) setPage("racks"); });
 $("#overviewAttention").addEventListener("click", e => { const b = e.target.closest("[data-ip]"); if (b) openDlg(b.dataset.ip); });
 document.querySelectorAll("[data-goto]").forEach(b => b.onclick = () => setPage(b.dataset.goto));
@@ -315,9 +341,18 @@ racksGrid.addEventListener("drop", e => {
 });
 
 async function refresh() {
-  const [st, h, sc, sw] = await Promise.all([api("/api/status"), api("/api/hosts"), api("/api/scans"), api("/api/switches")]);
-  hosts = Array.isArray(h) ? h : [];
-  scans = Array.isArray(sc) ? sc : [];
+  const error = $("#refreshError");
+  const [st, h, sc, sw] = await Promise.all([api("/api/status"), api("/api/hosts"), api("/api/scans"), api("/api/switches")]).catch(() => []);
+  if (!Array.isArray(st?.collecting) || !Array.isArray(h) || !Array.isArray(sc) || !Array.isArray(sw?.switches)) {
+    if (error.hidden) error.textContent = "Не удалось обновить панель. Данные могут быть устаревшими. Повторяем автоматически.";
+    error.hidden = false;
+    $("#status").textContent = "Нет обновлений";
+    $("#status").className = "pill statuspill warn";
+    return;
+  }
+  error.hidden = true;
+  hosts = h;
+  scans = sc;
   collecting = st.collecting || []; defaultCreds = !!st.default_creds;
   swPolling = st.polling_switches || [];
   switches = (sw && sw.switches) || []; swDefaults = (sw && sw.defaults) || {};
@@ -332,7 +367,7 @@ async function refresh() {
   $("#status").textContent = r
     ? `Идёт скан ${r.count} адресов (${Math.round(st.now - r.started)} с)…`
     : (st.next_run ? `Следующий плановый скан: ${fmt(st.next_run)}` : "Скан только вручную");
-  $("#status").className = "pill" + (r ? " busy" : "");
+  $("#status").className = "pill statuspill" + (r ? " busy" : "");
   if (st.networks && st.networks.length) $("#targets").placeholder = "Пусто — сети из конфига: " + st.networks.join(" ");
   if (wasRunning && !r) toast("Скан завершён.");
   wasRunning = !!r;
@@ -482,11 +517,34 @@ function renderHostNetInfo(h) {
   setHtml($("#netDetails"), parts.join(""));
 }
 let curTab = "tabInfo";
+function selectTab(button, panel, selected) {
+  button.id = "tab-" + panel.id;
+  button.setAttribute("role", "tab");
+  button.setAttribute("aria-controls", panel.id);
+  button.setAttribute("aria-selected", String(selected));
+  button.tabIndex = selected ? 0 : -1;
+  button.classList.toggle("on", selected);
+  panel.setAttribute("role", "tabpanel");
+  panel.setAttribute("aria-labelledby", button.id);
+  panel.hidden = !selected;
+}
+function tabKeys(event) {
+  const tabs = [...event.currentTarget.querySelectorAll("button:not(:disabled)")];
+  const i = tabs.indexOf(event.target);
+  if (i < 0) return;
+  const next = { ArrowRight: (i + 1) % tabs.length, ArrowLeft: (i + tabs.length - 1) % tabs.length,
+    Home: 0, End: tabs.length - 1 }[event.key];
+  if (next === undefined) return;
+  event.preventDefault();
+  tabs[next].click();
+  tabs[next].focus();
+}
 function showTab(id) {
   curTab = id;
-  document.querySelectorAll(".tabs button").forEach(b => b.classList.toggle("on", b.dataset.tab === id));
-  document.querySelectorAll(".tabpane").forEach(p => p.hidden = p.id !== id);
+  document.querySelectorAll(".tabs button").forEach(b => selectTab(b, $("#" + b.dataset.tab), b.dataset.tab === id));
+  $("#dlg").scrollTop = 0;
 }
+document.querySelector(".tabs").addEventListener("keydown", tabKeys);
 document.querySelector(".tabs").addEventListener("click", e => { const b = e.target.closest("button[data-tab]"); if (b && !b.disabled) showTab(b.dataset.tab); });
 const AI_KEYS = { address: "#aiAddr", netmask: "#aiMask", gateway: "#aiGw", dns: "#aiDns", hostname: "#aiHost", disk: "#aiDisk", iface: "#aiIface", timezone: "#aiTz" };
 function aiRestore() {  // сеть из карточки сервера, иначе последние введённые параметры для этого BMC
@@ -581,14 +639,19 @@ $("#isoFile").onchange = () => { const f = dlgFiles.find(x => x.name === $("#iso
 
 const mb = n => n >= 1073741824 ? (n / 1073741824).toFixed(2) + " ГБ" : (n / 1048576).toFixed(1) + " МБ";
 async function refreshIsoLib() {
-  isoLib = await api("/api/iso");
+  const library = await api("/api/iso").catch(() => null);
+  if (typeof library?.enabled !== "boolean") {
+    $("#isoMsg").textContent = "Не удалось загрузить библиотеку. Обновите страницу.";
+    return;
+  }
+  isoLib = library;
   $("#isoPanel").hidden = !isoLib.enabled;
   const nav = $("#navIso"); if (nav) nav.hidden = !isoLib.enabled;
   if (!isoLib.enabled && !$("#pageIso").hidden) setPage("servers");
   $("#isoRows").innerHTML = (isoLib.files || []).length ? isoLib.files.map(f => `<tr>
     <td class="mono">${esc(f.name)}</td><td>${mb(f.size)}</td>
-    <td class="wrapc"><div class="row" style="flex-wrap:nowrap"><input class="urlin mono" readonly value="${esc(f.url)}"><button class="ghost sm cpy">Копировать</button></div></td>
-    <td><button class="del isodel" data-name="${esc(f.name)}" title="Удалить образ">✕</button></td></tr>`).join("")
+    <td class="wrapc"><div class="row" style="flex-wrap:nowrap"><input class="urlin mono" aria-label="Ссылка на ${esc(f.name)}" readonly value="${esc(f.url)}"><button class="ghost sm cpy">Копировать</button></div></td>
+    <td><button class="del isodel" data-name="${esc(f.name)}" aria-label="Удалить образ ${esc(f.name)}" title="Удалить образ">✕</button></td></tr>`).join("")
     : '<tr><td colspan="4" class="muted empty-cell">Образов нет — загрузите ISO.</td></tr>';
 }
 $("#isoRows").addEventListener("click", async e => {
@@ -844,12 +907,12 @@ async function openSwPorts(id) {
       ${uplinkCount ? `<span class="pill warn">магистралей ${uplinkCount}</span>` : ""}
       <span class="muted">обновлено: ${s.last_seen ? esc(ago(s.last_seen)) : "—"}</span>
     </div>
-    <div class="sw-tabs" role="tablist">
+    <div class="sw-tabs" role="tablist" aria-label="Данные коммутатора">
       <button data-swtab="ports" class="on">Порты · ${ports.length}</button>
       <button data-swtab="fdb">MAC-таблица · ${s.mac_count ?? fdb.length}</button>
     </div>
     <div id="swPanePorts" class="sw-pane">
-      <div class="sw-scroll">
+      <div class="sw-scroll" tabindex="0" role="region" aria-label="Таблица портов">
         <table class="sw-table">
           <thead><tr><th>Порт</th><th>Линк</th><th style="text-align:right">Скорость</th><th style="text-align:right">MAC на порту</th><th style="text-align:right">Трафик вход / выход, всего</th><th style="text-align:right">Ошибки вход / выход</th></tr></thead>
           <tbody>${portRows || '<tr><td colspan="6"><div class="sw-empty">Нет портов (коммутатор ещё не опрашивался).</div></td></tr>'}</tbody>
@@ -857,8 +920,8 @@ async function openSwPorts(id) {
       </div>
     </div>
     <div id="swPaneFdb" class="sw-pane" hidden>
-      <div class="sw-tools"><input type="text" id="swFdbQ" placeholder="Поиск: MAC, VLAN или порт…" autocomplete="off" spellcheck="false"></div>
-      <div class="sw-scroll">
+      <div class="sw-tools"><input type="text" id="swFdbQ" aria-label="Поиск по MAC, VLAN или порту" placeholder="Поиск: MAC, VLAN или порт…" autocomplete="off" spellcheck="false"></div>
+      <div class="sw-scroll" tabindex="0" role="region" aria-label="MAC-таблица">
         <table class="sw-table">
           <thead><tr><th>MAC-адрес</th><th style="text-align:right">VLAN</th><th>Порт</th></tr></thead>
           <tbody id="swFdbRows">${fdbRows || '<tr><td colspan="3"><div class="sw-empty">MAC-таблица пуста.</div></td></tr>'}</tbody>
@@ -867,14 +930,16 @@ async function openSwPorts(id) {
       ${fdb.length >= 500 ? '<div class="muted" style="font-size:11px;margin-top:6px">Показаны первые 500 записей.</div>' : ""}
     </div>`;
   const panes = { ports: $("#swPanePorts"), fdb: $("#swPaneFdb") };
-  $("#swDlgBody").querySelectorAll(".sw-tabs button").forEach(b => b.onclick = () => {
-    $("#swDlgBody").querySelectorAll(".sw-tabs button").forEach(x => x.classList.toggle("on", x === b));
-    for (const [k, el] of Object.entries(panes)) el.hidden = k !== b.dataset.swtab;
+  const buttons = $("#swDlgBody").querySelectorAll(".sw-tabs button");
+  $(".sw-tabs").addEventListener("keydown", tabKeys);
+  buttons.forEach(b => {
+    selectTab(b, panes[b.dataset.swtab], b.dataset.swtab === "ports");
+    b.onclick = () => buttons.forEach(x => selectTab(x, panes[x.dataset.swtab], x === b));
   });
   const fq = $("#swFdbQ");
   if (fq) fq.oninput = () => {
     const q = fq.value.trim().toLowerCase();
-    const rows = $("#swFdbRows").querySelectorAll("tr");
+    const rows = $("#swFdbRows").querySelectorAll("tr:not(.fdb-nomatch)");
     if (!fdb.length) return;
     let shown = 0;
     rows.forEach(tr => {
@@ -897,13 +962,20 @@ $("#swDlgClose").onclick = () => $("#swDlg").close();
 const PAGES = ["overview", "servers", "racks", "switches", "iso", "history"];
 function setPage(page) {
   if (!PAGES.includes(page)) page = "servers";
-  document.querySelectorAll(".navbtn").forEach(b => b.classList.toggle("on", b.dataset.page === page));
+  document.querySelectorAll(".navbtn").forEach(b => {
+    const current = b.dataset.page === page;
+    b.classList.toggle("on", current);
+    if (current) b.setAttribute("aria-current", "page");
+    else b.removeAttribute("aria-current");
+  });
   PAGES.forEach(p => { const el = $("#page" + p[0].toUpperCase() + p.slice(1)); if (el) el.hidden = p !== page; });
   try { localStorage.setItem("ipmi_page", page); } catch { }
 }
 document.querySelectorAll(".navbtn").forEach(b => b.onclick = () => setPage(b.dataset.page));
 try { const p = localStorage.getItem("ipmi_page"); if (p && PAGES.includes(p)) setPage(p); } catch { }
 
+document.querySelectorAll(".inline-msg, .panel-msg, .sw-msg, #ctlMsg, #aiMsg").forEach(el => el.setAttribute("role", "status"));
+document.querySelectorAll(".table-wrap").forEach(el => el.tabIndex = 0);
 refresh();
 refreshIsoLib();
 setInterval(refresh, 4000);

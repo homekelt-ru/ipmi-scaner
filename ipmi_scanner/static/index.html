@@ -10,7 +10,7 @@
 <div class="app-shell">
   <aside class="sidebar">
     <div class="brand">
-      <span class="logo">IP</span>
+      <span class="logo" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6.5h1m-1 11h1m6-11h3m-3 11h3"/></svg></span>
       <div>
         <h1>IPMI Scanner</h1>
         <div class="brand-sub">серверы, BMC и коммутаторы</div>
@@ -21,7 +21,7 @@
         <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
         <span>Обзор</span>
       </button>
-      <button class="navbtn on" data-page="servers">
+      <button class="navbtn on" data-page="servers" aria-current="page">
         <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/></svg>
         <span>Серверы</span>
       </button>
@@ -48,6 +48,7 @@
   </aside>
 
   <main class="main">
+    <div id="refreshError" class="warnbox" role="alert" hidden></div>
     <!-- Обзор -->
     <div id="pageOverview" class="page" hidden>
       <div class="page-head">
@@ -94,37 +95,41 @@
       <div class="page-head">
         <div>
           <h2>Серверы</h2>
-          <div class="page-sub">Найденные BMC. Нажмите на строку, чтобы открыть карточку сервера</div>
+          <div class="page-sub">Нажмите на сервер, чтобы открыть карточку, или на IP-адрес для перехода в BMC.</div>
         </div>
+        <button class="ghost" id="exportBtn" title="Скопировать список в CSV"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M16 5V3H3v13h2"/></svg>Копировать CSV</button>
       </div>
       <section class="panel toolbar">
         <div class="scanrow">
-          <input type="text" id="targets" placeholder="Сети для скана: 10.0.0.0/24 192.168.1.10-50 (пусто — сети из конфига)" autocomplete="off" spellcheck="false">
+          <label for="targets">Сети для сканирования</label>
+          <input type="text" id="targets" placeholder="По умолчанию — сети из конфигурации" autocomplete="off" spellcheck="false">
           <button id="scanBtn">Сканировать</button>
           <button class="ghost" id="collectAllBtn" title="Войти во все BMC с сохранёнными (или стандартными) логином и паролем — по одной попытке">Собрать данные</button>
-          <button class="ghost" id="exportBtn" title="Скопировать список в CSV">CSV</button>
         </div>
       </section>
       <section class="panel tbl">
         <div class="tbl-head">
-          <input type="text" id="q" placeholder="Поиск: IP, MAC, название, модель, стойка…" autocomplete="off" spellcheck="false">
-          <select id="rackFilter" title="Фильтр по стойке"><option value="">Все стойки</option></select>
-          <select id="vendorFilter" title="Фильтр по производителю"><option value="">Все производители</option></select>
-          <label class="check"><input type="checkbox" id="onlyOnline"> в сети</label>
-          <label class="check"><input type="checkbox" id="groupRacks"> по стойкам</label>
-          <span class="muted resultcount" id="count"></span>
+          <label class="search"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg><input type="text" id="q" aria-label="Поиск серверов" placeholder="IP, MAC, название, модель…" autocomplete="off" spellcheck="false"></label>
+          <select id="rackFilter" aria-label="Стойка"><option value="">Все стойки</option></select>
+          <select id="vendorFilter" aria-label="Производитель"><option value="">Все производители</option></select>
+          <div class="filter-options">
+            <label class="check"><input type="checkbox" id="onlyOnline"> Только в сети</label>
+            <label class="check"><input type="checkbox" id="groupRacks"> По стойкам</label>
+            <button id="resetFilters" class="ghost sm" hidden>Сбросить фильтры</button>
+            <span class="muted resultcount" id="count" role="status"></span>
+          </div>
         </div>
         <div class="table-wrap">
-          <table class="hosts-table">
+          <table class="hosts-table" aria-label="Серверы">
             <thead><tr>
-              <th data-k="name">Сервер</th>
-              <th data-k="ip">BMC / IP</th>
-              <th data-k="rack">Стойка</th>
-              <th data-k="vendor">Оборудование</th>
+              <th data-k="name"><button>Сервер</button></th>
+              <th data-k="ip"><button>BMC / IP</button></th>
+              <th data-k="rack"><button>Стойка</button></th>
+              <th data-k="vendor"><button>Оборудование</button></th>
               <th>Сеть / порт</th>
               <th>Статус</th>
-              <th data-k="last_seen">Опрос</th>
-              <th></th>
+              <th data-k="last_seen"><button>Опрос</button></th>
+              <th aria-label="Действия"></th>
             </tr></thead>
             <tbody id="rows"><tr><td colspan="8" class="muted empty-cell">Загрузка…</td></tr></tbody>
           </table>
@@ -179,10 +184,10 @@
           <h2>Образы ISO</h2>
           <div class="page-sub">Библиотека образов для виртуальных CD/DVD BMC</div>
         </div>
-        <span><input type="file" id="isoUpload" accept=".iso,.img" hidden><button id="isoUploadBtn">Загрузить образ</button></span>
+        <span><input type="file" id="isoUpload" aria-label="Образ ISO или IMG" accept=".iso,.img" hidden><button id="isoUploadBtn">Загрузить образ</button></span>
       </div>
       <section class="panel iso-panel" id="isoPanel">
-        <progress id="isoBar" max="100" value="0" hidden></progress>
+        <progress id="isoBar" aria-label="Загрузка образа" max="100" value="0" hidden></progress>
         <div id="isoMsg" class="muted panel-msg"></div>
         <div class="table-wrap">
           <table class="iso-table">
@@ -215,7 +220,7 @@
 </div>
 
 <!-- Карточка сервера (боковая панель) -->
-<dialog id="dlg">
+<dialog id="dlg" aria-labelledby="dlgTitle" aria-describedby="dlgSub">
   <div class="dlg-sticky">
     <div class="dlg-head">
       <div class="dlg-titlewrap">
@@ -241,7 +246,7 @@
         <span id="ctlMsg" class="ctl-msg muted"></span>
       </div>
     </div>
-    <div class="tabs" role="tablist">
+    <div class="tabs" role="tablist" aria-label="Карточка сервера">
       <button data-tab="tabInfo" class="on">Обзор</button>
       <button data-tab="tabNet">Сеть и порты</button>
       <button data-tab="isoBox">Виртуальный CD</button>
@@ -360,8 +365,8 @@
   </div>
 </dialog>
 
-<dialog id="swAddDlg">
-  <div class="dlg-head"><h2>Добавить коммутатор</h2><button class="ghost sm" id="swAddClose">Закрыть</button></div>
+<dialog id="swAddDlg" aria-labelledby="swAddTitle">
+  <div class="dlg-head"><h2 id="swAddTitle">Добавить коммутатор</h2><button class="ghost sm" id="swAddClose">Закрыть</button></div>
   <fieldset><legend>Устройство</legend>
     <div class="grid">
       <label class="f"><span>IP-адрес</span><input id="swIp" type="text" placeholder="192.168.1.2" autocomplete="off" spellcheck="false"></label>
@@ -388,17 +393,17 @@
   <div id="swAddMsg" class="muted inline-msg"></div>
 </dialog>
 
-<dialog id="swDlg">
+<dialog id="swDlg" aria-labelledby="swDlgTitle">
   <div class="dlg-head"><h2 id="swDlgTitle">Коммутатор</h2><button class="ghost sm" id="swDlgClose">Закрыть</button></div>
   <div id="swDlgBody" class="muted">Загрузка…</div>
 </dialog>
 
-<dialog id="confirmDlg" class="confirm-dlg">
-  <div class="dlg-head"><h2>Подтвердите действие</h2></div>
+<dialog id="confirmDlg" class="confirm-dlg" aria-labelledby="confirmTitle" aria-describedby="confirmText">
+  <div class="dlg-head"><h2 id="confirmTitle">Подтвердите действие</h2></div>
   <p id="confirmText" class="confirm-text"></p>
   <div class="dlg-actions confirm-actions">
     <button id="confirmOk">Подтвердить</button>
-    <button class="ghost" id="confirmCancel">Отмена</button>
+    <button class="ghost" id="confirmCancel" autofocus>Отмена</button>
   </div>
 </dialog>
 
