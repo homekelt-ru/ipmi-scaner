@@ -5,7 +5,7 @@ const fmt = t => t ? new Date(t * 1000).toLocaleString("ru-RU") : "—";
 let collecting = [], defaultCreds = false, dlgIp = null;
 let uidState, ctlBusy = false;
 let hosts = [], scans = [], sortKey = "ip", sortDir = 1, wasRunning = false;
-let switches = [], swPolling = [], swDefaults = {}, swArmed = null, swProtoInit = false;
+let switches = [], swPolling = [], swDefaults = {}, swArmed = null, swForm = null;
 let dragIp = null;
 
 const ipNum = ip => ip.split(".").reduce((a, b) => a * 256 + +b, 0);
@@ -365,6 +365,7 @@ async function refresh() {
     if (error.hidden) error.textContent = "Не удалось обновить панель. Данные могут быть устаревшими. Повторяем автоматически.";
     error.hidden = false;
     $("#status").textContent = "Нет обновлений";
+    $("#status").title = "";
     $("#status").className = "pill statuspill warn";
     return;
   }
@@ -382,9 +383,18 @@ async function refresh() {
   renderDlg();
   const r = st.running;
   ["#scanBtn", "#ovScanBtn"].forEach(id => { const b = $(id); if (b) b.disabled = !!r; });
+  const nextEvents = [st.next_run, st.next_collect].filter(Boolean);
+  const nextAt = nextEvents.length ? Math.min(...nextEvents) : null;
   $("#status").textContent = r
     ? `Идёт скан ${r.count} адресов (${Math.round(st.now - r.started)} с)…`
-    : (st.next_run ? `Следующий плановый скан: ${fmt(st.next_run)}` : "Скан только вручную");
+    : (nextAt ? `Следующий опрос: ${fmt(nextAt)}` : "Скан только вручную");
+  $("#status").title = [
+    ["Скан сетей", st.interval_minutes, st.next_run],
+    ["Опрос серверов", st.collect_interval_minutes, st.next_collect],
+    ["Опрос коммутаторов", st.switch_interval_minutes ?? swDefaults.interval_minutes, st.next_switch_poll]
+  ].filter(([, minutes]) => minutes != null).map(([label, minutes, next]) =>
+    `${label}: ${minutes > 0 ? `каждые ${minutes} мин` : "только вручную"}${next ? ` · ${fmt(next)}` : ""}`
+  ).join("\n");
   $("#status").className = "pill statuspill" + (r ? " busy" : "");
   if (st.networks && st.networks.length) $("#targets").placeholder = "Пусто — сети из конфига: " + st.networks.join(" ");
   if (wasRunning && !r) toast("Скан завершён.");
@@ -819,14 +829,9 @@ function renderSwitches() {
   const badge = $("#swNavCount");
   badge.textContent = switches.length ? switches.length : "";
   badge.hidden = !switches.length;
-  if (swDefaults.community && !$("#swComm").value) $("#swComm").placeholder = "пусто — community из конфига";
-  if (swDefaults.snmp_user && !$("#swUser").value) $("#swUser").placeholder = swDefaults.snmp_user;
-  if (!swProtoInit && swDefaults.snmp_auth_proto) {
-    const setSel = (id, v) => { if ([...$(id).options].some(o => o.value === v)) $(id).value = v; };
-    setSel("#swAuthProto", swDefaults.snmp_auth_proto);
-    setSel("#swPrivProto", swDefaults.snmp_priv_proto);
-    swProtoInit = true;
-  }
+  const minutes = swDefaults.interval_minutes;
+  $("#swSchedule").textContent = minutes == null ? "" :
+    minutes > 0 ? ` · автоопрос каждые ${minutes} мин` : " · автоопрос выключен";
   setHtml($("#swRows"), switches.length ? switches.map(s => {
     const busy = swPolling.includes(s.id);
     const name = s.name || s.sys_name || s.ip;
@@ -839,7 +844,12 @@ function renderSwitches() {
       <td>${s.last_seen ? `<b>${s.ports_up}</b> / ${s.ports_total}${s.uplinks ? `<div class="sub">магистралей: ${s.uplinks}</div>` : ""}` : '<span class="muted">—</span>'}</td>
       <td>${s.last_seen ? s.mac_count : '<span class="muted">—</span>'}</td>
       <td class="wrapc sw-status">${busy ? '<span class="spin"></span>опрос…' : s.last_error ? `<span class="bad" title="${esc(s.last_error)}">⚠ ${esc(s.last_error).slice(0, 80)}</span>` : s.last_seen ? esc(ago(s.last_seen)) : '<span class="muted">не опрашивался</span>'}</td>
-      <td><div class="row" style="flex-wrap:nowrap"><button class="ghost sm swPorts" data-id="${s.id}">Порты</button><button class="ghost sm swPoll" data-id="${s.id}" ${busy ? "disabled" : ""}>Опросить</button><button class="del swDel" data-id="${s.id}" title="Удалить коммутатор">${swArmed === s.id ? "удалить?" : "✕"}</button></div></td>
+      <td><div class="row">
+        <button class="ghost sm swPorts" data-id="${s.id}">Порты</button>
+        <button class="ghost sm swPoll" data-id="${s.id}" ${busy ? "disabled" : ""}>Опросить</button>
+        <button class="ghost sm swEdit" data-id="${s.id}">Изменить</button>
+        <button class="del swDel" data-id="${s.id}" title="Удалить коммутатор">${swArmed === s.id ? "удалить?" : "✕"}</button>
+      </div></td>
     </tr>`;
   }).join("") : '<tr><td colspan="6" class="muted empty-cell">Коммутаторов пока нет — нажмите «Добавить коммутатор».</td></tr>');
 }
@@ -849,17 +859,38 @@ function syncSwVer() {
   $("#swV3Box").hidden = !v3;
 }
 $("#swVer").onchange = syncSwVer;
-function openSwAdd() {
+function clearSwSecrets() {
+  $("#swComm").value = $("#swAuthPass").value = $("#swPrivPass").value = "";
+}
+function openSwAdd(sw = null) {
+  swForm = { id: sw?.id ?? null };
+  $("#swAdd").disabled = false;
+  const settings = sw || swDefaults;
+  $("#swAddTitle").textContent = sw ? "Изменить коммутатор" : "Добавить коммутатор";
+  $("#swAdd").textContent = sw ? "Сохранить" : "Добавить";
   $("#swAddMsg").textContent = "";
-  $("#swIp").value = ""; $("#swName").value = ""; $("#swAuthPass").value = ""; $("#swPrivPass").value = "";
+  clearSwSecrets();
+  $("#swIp").value = sw?.ip || "";
+  $("#swName").value = sw?.name || "";
+  $("#swUser").value = sw?.snmp_user || "";
+  $("#swUser").placeholder = swDefaults.snmp_user || "";
+  $("#swComm").placeholder = sw || swDefaults.community ? "" : "public";
+  $("#swCommHint").textContent = sw ? "Пусто — оставить прежнее значение community." :
+    "Пусто — используется значение по умолчанию из конфига.";
+  $("#swPassHint").hidden = !sw;
+  $("#swVer").value = String(settings.snmp_version).replace(/^v/i, "") === "3" ? "3" : "2c";
+  $("#swAuthProto").value = (settings.snmp_auth_proto || "SHA").toUpperCase();
+  $("#swPrivProto").value = (settings.snmp_priv_proto || "AES").toUpperCase();
+  if (!$("#swAuthProto").value) $("#swAuthProto").value = "SHA";
+  if (!$("#swPrivProto").value) $("#swPrivProto").value = "AES";
   syncSwVer();
   $("#swAddDlg").showModal();
 }
-$("#swAddBtn").onclick = openSwAdd;
+$("#swAddBtn").onclick = () => openSwAdd();
 const closeSwAdd = () => $("#swAddDlg").close();
 $("#swAddClose").onclick = closeSwAdd;
 $("#swAddCancel").onclick = closeSwAdd;
-$("#swAddDlg").addEventListener("close", () => { $("#swAuthPass").value = ""; $("#swPrivPass").value = ""; });
+$("#swAddDlg").addEventListener("close", clearSwSecrets);
 $("#swAdd").onclick = async () => {
   const v = id => $(id).value.trim();
   const msg = $("#swAddMsg");
@@ -868,10 +899,20 @@ $("#swAdd").onclick = async () => {
     community: v("#swComm"), snmp_user: v("#swUser"),
     snmp_auth_proto: $("#swAuthProto").value, snmp_priv_proto: $("#swPrivProto").value,
     snmp_auth_pass: v("#swAuthPass"), snmp_priv_pass: v("#swPrivPass") };
-  msg.textContent = "Добавляю…";
-  const r = await api("/api/switches", body);
+  const form = swForm;
+  const editing = form.id !== null;
+  if (editing) body.id = form.id;
+  msg.textContent = editing ? "Сохраняю…" : "Добавляю…";
+  $("#swAdd").disabled = true;
+  const r = await api(editing ? "/api/switches/update" : "/api/switches", body)
+    .catch(() => ({ ok: false, message: "Нет связи с сервером." }));
+  if (form !== swForm || !$("#swAddDlg").open) {
+    if (r.ok) refresh();
+    return;
+  }
+  $("#swAdd").disabled = false;
   if (!r.ok) { msg.innerHTML = `<span class="bad">${esc(r.message || r.error || "Ошибка")}</span>`; return; }
-  $("#swMsg").textContent = r.message || "Коммутатор добавлен";
+  $("#swMsg").textContent = r.message || (editing ? "Коммутатор изменён" : "Коммутатор добавлен");
   $("#swAddDlg").close();
   refresh();
 };
@@ -880,6 +921,12 @@ $("#swPollAll").onclick = async () => {
   $("#swMsg").textContent = r.message || r.error || ""; refresh();
 };
 $("#swRows").addEventListener("click", async e => {
+  const edit = e.target.closest(".swEdit");
+  if (edit) {
+    const sw = switches.find(s => s.id === +edit.dataset.id);
+    if (sw) openSwAdd(sw);
+    return;
+  }
   const poll = e.target.closest(".swPoll"), del = e.target.closest(".swDel"), ports = e.target.closest(".swPorts");
   if (poll) { const r = await api("/api/switches/poll", { id: +poll.dataset.id }); $("#swMsg").textContent = r.message || r.error || ""; refresh(); }
   else if (ports) { openSwPorts(+ports.dataset.id); }

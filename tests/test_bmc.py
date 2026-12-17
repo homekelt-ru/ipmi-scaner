@@ -149,6 +149,23 @@ class RedfishTest(unittest.TestCase):
             self.assertEqual(st.hosts()[0]["info"]["system"]["model"], "X11DPU")
             self.assertEqual(oct(os.stat(os.path.join(d, "t.db")).st_mode & 0o777), "0o600")
 
+    def test_scheduled_collect_only_online_with_creds(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d:
+            st = Storage(os.path.join(d, "t.db"))
+            sid = st.start_scan(["x"])
+            st.finish_scan(sid, ["x"], [HostResult(ip=self.host), HostResult(ip="10.0.0.99")])
+            svc = ScanService(Config(), st)
+            with mock.patch.object(svc, "collect_async", return_value=(True, "ok")) as ca:
+                ok, msg = svc.collect_scheduled_async()
+            self.assertFalse(ok)
+            self.assertIn("Нет BMC", msg)
+            self.assertIsNone(st.set_creds(self.host, USER, PWD))
+            with mock.patch.object(svc, "collect_async", return_value=(True, "ok")) as ca:
+                ok, msg = svc.collect_scheduled_async()
+            self.assertTrue(ok)
+            ca.assert_called_once_with([self.host])
+
     @staticmethod
     def _wait(svc):
         for _ in range(100):

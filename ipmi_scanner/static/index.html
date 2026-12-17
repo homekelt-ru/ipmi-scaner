@@ -152,7 +152,7 @@
         <div class="sw-head">
           <div>
             <h3>Список коммутаторов</h3>
-            <div class="panel-sub">Порты, MAC-таблицы и привязка серверов</div>
+            <div class="panel-sub">Порты, MAC-таблицы и привязка серверов<span id="swSchedule"></span></div>
           </div>
           <div class="row">
             <button class="ghost sm" id="swPollAll">Опросить все</button>
@@ -368,18 +368,18 @@
   </fieldset>
   <fieldset id="swV2Box"><legend>SNMPv2c</legend>
     <div class="grid">
-      <label class="f wide"><span>Community</span><input id="swComm" type="text" placeholder="public" autocomplete="off" spellcheck="false"><small>Пусто — используется значение по умолчанию из конфига.</small></label>
+      <label class="f wide"><span>Community</span><input id="swComm" type="text" placeholder="public" autocomplete="off" spellcheck="false"><small id="swCommHint">Пусто — используется значение по умолчанию из конфига.</small></label>
     </div>
   </fieldset>
   <fieldset id="swV3Box" hidden><legend>SNMPv3</legend>
     <div class="grid">
       <label class="f"><span>Пользователь</span><input id="swUser" type="text" autocomplete="off" spellcheck="false"></label>
-      <label class="f"><span>Auth-протокол</span><select id="swAuthProto"><option>MD5</option><option selected>SHA</option><option>SHA-256</option><option>SHA-512</option></select></label>
-      <label class="f"><span>Priv-протокол</span><select id="swPrivProto"><option>DES</option><option selected>AES</option><option>AES-256</option></select></label>
+      <label class="f"><span>Auth-протокол</span><select id="swAuthProto"><option>MD5</option><option selected>SHA</option><option>SHA-224</option><option>SHA-256</option><option>SHA-384</option><option>SHA-512</option></select></label>
+      <label class="f"><span>Priv-протокол</span><select id="swPrivProto"><option>DES</option><option selected>AES</option><option>AES-192</option><option>AES-256</option></select></label>
       <label class="f"><span>Auth-пароль</span><input id="swAuthPass" type="password" autocomplete="new-password"></label>
       <label class="f"><span>Priv-пароль</span><input id="swPrivPass" type="password" autocomplete="new-password"></label>
     </div>
-    <div class="field-note">Для SNMPv3 нужен пакет net-snmp (в Docker-образе уже есть). Пароли не отдаются через API.</div>
+    <div class="field-note"><span id="swPassHint" hidden>Пусто — оставить прежний пароль для соответствующего поля. </span>Для SNMPv3 нужен пакет net-snmp (в Docker-образе уже есть). Пароли не отдаются через API.</div>
   </fieldset>
   <div class="dlg-actions"><button id="swAdd">Добавить</button><button class="ghost" id="swAddCancel">Отмена</button></div>
   <div id="swAddMsg" class="muted inline-msg"></div>

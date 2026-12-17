@@ -94,6 +94,7 @@ class ScanService:
         self._polling_switches: set[int] = set()
         self._resolving: set[str] = set()
         self._next_switch_poll: float | None = None
+        self._next_collect: float | None = None
         self._next_host_resolve: float | None = None
         self.ch_metrics = (metrics.ClickHouseMetrics(cfg.clickhouse.url, cfg.clickhouse.database,
                                                     cfg.clickhouse.table, cfg.clickhouse.timeout)
@@ -115,6 +116,14 @@ class ScanService:
     def resolving_hosts(self) -> list[str]:
         with self._clock:
             return sorted(self._resolving)
+
+    @property
+    def next_collect(self) -> float | None:
+        return self._next_collect
+
+    @property
+    def next_switch_poll(self) -> float | None:
+        return self._next_switch_poll
 
     def has_default_creds(self) -> bool:
         return bool(self.cfg.bmc.username and self.cfg.bmc.password)
@@ -218,6 +227,14 @@ class ScanService:
         if not creds:
             return {"error": "Не заданы логин и пароль"}
         return bmc.uid(ip, creds[0], creds[1], action, timeout=self.cfg.bmc.timeout)
+
+    def collect_scheduled_async(self) -> tuple[bool, str]:
+        """Запускает сбор данных для всех онлайн-BMC с сохранёнными или стандартными учётными данными."""
+        ips = [h["ip"] for h in self.storage.hosts()
+               if h["online"] and (h["has_creds"] or self.has_default_creds())]
+        if not ips:
+            return False, "Нет BMC с заданными логином и паролем"
+        return self.collect_async(ips)
 
     def collect_async(self, ips: list[str]) -> tuple[bool, str]:
         """Сбор данных с BMC в фоне: по одной попытке входа на каждый."""
@@ -407,10 +424,25 @@ class ScanService:
         self._next_host_resolve = now + max(60, (self.cfg.switches.interval_minutes or 5) * 60)
         threading.Thread(target=self._resolve_many, args=(todo,), daemon=True).start()
 
+    def servers_loop(self) -> None:
+        interval = self.cfg.bmc.interval_minutes * 60
+        if interval <= 0:
+            log.info("Плановый опрос серверов выключен")
+            return
+        self._next_collect = time.time() + 15
+        while not self._stop.is_set():
+            if time.time() >= self._next_collect:
+                ok, msg = self.collect_scheduled_async()
+                log.info("Плановый опрос серверов: %s", msg)
+                self._next_collect = time.time() + interval
+            self._stop.wait(5)
+
     def switches_loop(self) -> None:
         interval = self.cfg.switches.interval_minutes * 60
         if interval > 0:
             self._next_switch_poll = time.time() + 5
+        else:
+            log.info("Плановый опрос коммутаторов выключен")
         if self.cfg.switches.resolve_hosts:
             self._next_host_resolve = time.time() + 10
         while not self._stop.is_set():

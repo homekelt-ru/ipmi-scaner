@@ -253,6 +253,35 @@ class HostNetworkStorageTest(unittest.TestCase):
         self.assertNotIn("community", self.st.get_switch(sid, secrets=False))
         self.assertEqual(self.st.get_switch(sid, secrets=True)["community"], "topsecret")
 
+    def test_update_switch_preserves_secrets_and_validates(self):
+        ok, msg, sid = self.st.add_switch({
+            "ip": "10.0.0.2", "name": "sw1", "community": "c1", "snmp_version": "3",
+            "snmp_user": "u1", "snmp_auth_proto": "SHA", "snmp_auth_pass": "a1",
+            "snmp_priv_proto": "AES", "snmp_priv_pass": "p1"})
+        self.assertTrue(ok, msg)
+        ok, msg = self.st.update_switch(sid, {
+            "ip": "10.0.0.3", "name": "sw2", "snmp_version": "2c",
+            "community": "", "snmp_auth_pass": "", "snmp_priv_pass": ""})
+        self.assertTrue(ok, msg)
+        sw = self.st.get_switch(sid, secrets=True)
+        self.assertEqual((sw["ip"], sw["name"], sw["snmp_version"]), ("10.0.0.3", "sw2", "2c"))
+        self.assertEqual((sw["community"], sw["snmp_auth_pass"], sw["snmp_priv_pass"]), ("c1", "a1", "p1"))
+        ok, msg = self.st.update_switch(sid, {"community": "c2", "snmp_auth_pass": "a2", "snmp_priv_pass": "p2"})
+        self.assertTrue(ok, msg)
+        sw = self.st.get_switch(sid, secrets=True)
+        self.assertEqual((sw["community"], sw["snmp_auth_pass"], sw["snmp_priv_pass"]), ("c2", "a2", "p2"))
+        ok, msg, sid2 = self.st.add_switch({"ip": "10.0.0.4"})
+        self.assertTrue(ok, msg)
+        ok, msg = self.st.update_switch(sid, {"ip": "10.0.0.4"})
+        self.assertFalse(ok)
+        self.assertIn("уже добавлен", msg)
+        ok, msg = self.st.update_switch(sid, {"snmp_version": "9"})
+        self.assertFalse(ok)
+        self.assertIn("SNMP-версия", msg)
+        ok, msg = self.st.update_switch(999999, {"name": "x"})
+        self.assertFalse(ok)
+        self.assertIn("не найден", msg)
+
     def test_redfish_macs_replaced_and_deduped(self):
         from unittest import mock
         from ipmi_scanner.config import Config
@@ -377,9 +406,42 @@ class WebSwitchesTest(unittest.TestCase):
         st, r = self.call("POST", "/api/switches/poll", {"id": sid})
         # опрос уходит в фон и на недоступный IP скоро завершится ошибкой — API отвечает сразу
         self.assertEqual((st, r["ok"]), (200, True))
+        st, r = self.call("POST", "/api/switches/update", {
+            "id": sid, "ip": "10.0.0.22", "name": "sw1-new", "snmp_version": "3",
+            "snmp_user": "u1", "snmp_auth_proto": "SHA", "snmp_priv_proto": "AES",
+            "community": "", "snmp_auth_pass": "", "snmp_priv_pass": ""})
+        self.assertEqual((st, r["ok"]), (200, True))
+        sw = self.call("GET", "/api/switches")[1]["switches"][0]
+        self.assertEqual((sw["ip"], sw["name"], sw["snmp_version"], sw["snmp_user"]),
+                         ("10.0.0.22", "sw1-new", "3", "u1"))
+        self.assertNotIn("community", sw)
+        self.assertNotIn("snmp_auth_pass", sw)
+        self.assertEqual(self.st.get_switch(sid, secrets=True)["community"], "secret")
+        st, r = self.call("POST", "/api/switches/update", {"id": sid, "ip": "bad"})
+        self.assertEqual((st, r["ok"]), (400, False))
+        st, r = self.call("POST", "/api/switches/update", {"name": "no-id"})
+        self.assertEqual((st, r["ok"]), (400, False))
+        st, r = self.call("POST", "/api/switches/update", {"id": sid, "name": "sw1-new2",
+                                                            "community": "secret2"})
+        self.assertEqual((st, r["ok"]), (200, True))
+        self.assertEqual(self.st.get_switch(sid, secrets=True)["community"], "secret2")
         st, r = self.call("POST", "/api/switches/delete", {"id": sid})
         self.assertEqual((st, r["ok"]), (200, True))
         self.assertEqual(self.call("GET", "/api/switches")[1]["switches"], [])
+
+
+class PollScheduleConfigTest(unittest.TestCase):
+    def test_defaults_are_30_minutes_and_env_overrides(self):
+        from unittest import mock
+        from ipmi_scanner import config as config_mod
+        cfg = config_mod.Config()
+        self.assertEqual((cfg.scan.interval_minutes, cfg.bmc.interval_minutes,
+                          cfg.switches.interval_minutes), (30, 30, 30))
+        with mock.patch.dict(os.environ, {"IPMI_INTERVAL_MINUTES": "60", "IPMI_BMC_INTERVAL_MINUTES": "45",
+                                          "IPMI_SWITCH_INTERVAL_MINUTES": "15"}, clear=False):
+            cfg = config_mod.load(None)
+        self.assertEqual((cfg.scan.interval_minutes, cfg.bmc.interval_minutes,
+                          cfg.switches.interval_minutes), (60, 45, 15))
 
 
 class ClickHouseTest(unittest.TestCase):

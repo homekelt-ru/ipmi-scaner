@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 @dataclass
 class ScanConfig:
     networks: list[str] = field(default_factory=list)
-    interval_minutes: int = 0  # 0 — только вручную (кнопка «Сканировать»)
+    interval_minutes: int = 30  # 0 — только вручную (кнопка «Сканировать»)
     timeout: float = 1.5
     retries: int = 1
     rate: int = 1000
@@ -31,6 +31,7 @@ class BmcConfig:
     password: str = ""
     timeout: float = 15.0
     max_parallel: int = 8
+    interval_minutes: int = 30  # автоопрос серверов (сбор данных BMC); 0 — только вручную
 
 
 @dataclass
@@ -58,7 +59,7 @@ class TunnelConfig:
 @dataclass
 class SwitchConfig:
     # опрос коммутаторов по SNMP: 0 — только вручную (кнопкой в панели)
-    interval_minutes: int = 0
+    interval_minutes: int = 30
     timeout: float = 2.0
     retries: int = 1
     max_parallel: int = 8
@@ -110,6 +111,7 @@ _ENV = {
     "IPMI_BMC_USERNAME": ("bmc", "username", str),
     "IPMI_BMC_PASSWORD": ("bmc", "password", str),
     "IPMI_BMC_TIMEOUT": ("bmc", "timeout", float),
+    "IPMI_BMC_INTERVAL_MINUTES": ("bmc", "interval_minutes", int),
     "IPMI_ISO_DIR": ("iso", "dir", str),
     "IPMI_ISO_PORT": ("iso", "port", int),
     "IPMI_ISO_LISTEN": ("iso", "listen", str),

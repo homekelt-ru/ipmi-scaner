@@ -450,7 +450,8 @@ class Storage:
 
     # --- коммутаторы ---
 
-    def add_switch(self, data: dict) -> tuple[bool, str, int | None]:
+    @staticmethod
+    def _clean_switch(data: dict) -> tuple[bool, str, dict | None]:
         ip = str(data.get("ip") or "").strip()
         try:
             ip = str(ipaddress.IPv4Address(ip))
@@ -470,20 +471,68 @@ class Storage:
         for field in ("snmp_user", "snmp_auth_pass", "snmp_priv_pass", "community"):
             if any(ch in str(data.get(field) or "") for ch in ("\n", "\r", "\x00")):
                 return False, "Недопустимые символы в учётных данных SNMP", None
+        return True, "", {
+            "ip": ip,
+            "name": name,
+            "community": str(data.get("community") or "")[:128],
+            "snmp_version": version,
+            "snmp_user": str(data.get("snmp_user") or "")[:128],
+            "snmp_auth_proto": auth_proto,
+            "snmp_auth_pass": str(data.get("snmp_auth_pass") or "")[:256],
+            "snmp_priv_proto": priv_proto,
+            "snmp_priv_pass": str(data.get("snmp_priv_pass") or "")[:256],
+        }
+
+    def add_switch(self, data: dict) -> tuple[bool, str, int | None]:
+        ok, err, clean = self._clean_switch(data)
+        if not ok or clean is None:
+            return False, err, None
         with self._lock:
-            if self.db.execute("SELECT 1 FROM switches WHERE ip=?", (ip,)).fetchone():
+            if self.db.execute("SELECT 1 FROM switches WHERE ip=?", (clean["ip"],)).fetchone():
                 return False, "Коммутатор с таким IP уже добавлен", None
             cur = self.db.execute(
                 """INSERT INTO switches (ip, name, community, snmp_version, snmp_user,
                        snmp_auth_proto, snmp_auth_pass, snmp_priv_proto, snmp_priv_pass, created)
                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                (ip, name, str(data.get("community") or "")[:128], version,
-                 str(data.get("snmp_user") or "")[:128], auth_proto,
-                 str(data.get("snmp_auth_pass") or "")[:256], priv_proto,
-                 str(data.get("snmp_priv_pass") or "")[:256], time.time()),
+                (clean["ip"], clean["name"], clean["community"], clean["snmp_version"],
+                 clean["snmp_user"], clean["snmp_auth_proto"], clean["snmp_auth_pass"],
+                 clean["snmp_priv_proto"], clean["snmp_priv_pass"], time.time()),
             )
             self.db.commit()
             return True, "Коммутатор добавлен", cur.lastrowid
+
+    def update_switch(self, switch_id: int, data: dict) -> tuple[bool, str]:
+        """Обновляет коммутатор. Пустые SNMP-пароли и community оставляют прежние значения."""
+        with self._lock:
+            row = self.db.execute("SELECT * FROM switches WHERE id=?", (switch_id,)).fetchone()
+        if not row:
+            return False, "Коммутатор не найден"
+        cur = dict(row)
+        merged = {k: cur.get(k) or "" for k in (
+            "ip", "name", "snmp_version", "snmp_auth_proto", "snmp_priv_proto",
+            "snmp_user", "snmp_auth_pass", "community", "snmp_priv_pass")}
+        for key in ("ip", "name", "snmp_version", "snmp_user", "snmp_auth_proto", "snmp_priv_proto"):
+            if key in data and data[key] is not None:
+                merged[key] = data[key]
+        for key in ("community", "snmp_auth_pass", "snmp_priv_pass"):
+            if key in data and data[key] is not None and str(data[key]) != "":
+                merged[key] = data[key]
+        ok, err, clean = self._clean_switch(merged)
+        if not ok or clean is None:
+            return False, err
+        with self._lock:
+            if self.db.execute("SELECT 1 FROM switches WHERE ip=? AND id!=?", (clean["ip"], switch_id)).fetchone():
+                return False, "Коммутатор с таким IP уже добавлен"
+            self.db.execute(
+                """UPDATE switches SET ip=?, name=?, community=?, snmp_version=?, snmp_user=?,
+                          snmp_auth_proto=?, snmp_auth_pass=?, snmp_priv_proto=?, snmp_priv_pass=?
+                   WHERE id=?""",
+                (clean["ip"], clean["name"], clean["community"], clean["snmp_version"],
+                 clean["snmp_user"], clean["snmp_auth_proto"], clean["snmp_auth_pass"],
+                 clean["snmp_priv_proto"], clean["snmp_priv_pass"], switch_id),
+            )
+            self.db.commit()
+        return True, "Коммутатор сохранён"
 
     def delete_switch(self, switch_id: int) -> bool:
         with self._lock:

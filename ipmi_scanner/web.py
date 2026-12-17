@@ -343,6 +343,10 @@ def make_handler(cfg: Config, storage: Storage, service: ScanService):
                     "default_creds": service.has_default_creds(),
                     "polling_switches": service.polling_switches,
                     "resolving_hosts": service.resolving_hosts,
+                    "next_collect": service.next_collect,
+                    "collect_interval_minutes": cfg.bmc.interval_minutes,
+                    "next_switch_poll": service.next_switch_poll,
+                    "switch_interval_minutes": cfg.switches.interval_minutes,
                     "clickhouse": bool(cfg.clickhouse.url),
                 })
             elif path == "/api/switches":
@@ -407,7 +411,7 @@ def make_handler(cfg: Config, storage: Storage, service: ScanService):
                 self._json({"ok": ok}, 200 if ok else 404)
             elif path in ("/api/creds", "/api/collect", "/api/media", "/api/autoinstall", "/api/tunnel",
                           "/api/power", "/api/uid",
-                          "/api/switches", "/api/switches/delete", "/api/switches/poll",
+                          "/api/switches", "/api/switches/update", "/api/switches/delete", "/api/switches/poll",
                           "/api/hostnet", "/api/resolve"):
                 # без пароля панели принимать пароли BMC и SNMP можно только на loopback
                 if not cfg.web.password and cfg.web.listen not in ("127.0.0.1", "localhost", "::1"):
@@ -434,6 +438,14 @@ def make_handler(cfg: Config, storage: Storage, service: ScanService):
                     data.setdefault("snmp_priv_proto", cfg.switches.priv_proto)
                     ok, msg, sid = storage.add_switch(data)
                     self._json({"ok": ok, "message": msg, "id": sid}, 200 if ok else 400)
+                elif path == "/api/switches/update":
+                    try:
+                        sid = int(body.get("id"))
+                    except (TypeError, ValueError):
+                        self._json({"ok": False, "message": "Некорректный id"}, 400)
+                        return
+                    ok, msg = storage.update_switch(sid, body)
+                    self._json({"ok": ok, "message": msg}, 200 if ok else 400)
                 elif path == "/api/switches/delete":
                     try:
                         sid = int(body.get("id"))
