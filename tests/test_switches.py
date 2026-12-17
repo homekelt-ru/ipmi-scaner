@@ -436,7 +436,7 @@ class PollScheduleConfigTest(unittest.TestCase):
         from ipmi_scanner import config as config_mod
         cfg = config_mod.Config()
         self.assertEqual((cfg.scan.interval_minutes, cfg.bmc.interval_minutes,
-                          cfg.switches.interval_minutes), (30, 30, 30))
+                          cfg.switches.interval_minutes), (0, 30, 30))
         with mock.patch.dict(os.environ, {"IPMI_INTERVAL_MINUTES": "60", "IPMI_BMC_INTERVAL_MINUTES": "45",
                                           "IPMI_SWITCH_INTERVAL_MINUTES": "15"}, clear=False):
             cfg = config_mod.load(None)
