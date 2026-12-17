@@ -860,6 +860,9 @@ $("#exportBtn").onclick = async () => {
 };
 // --- коммутаторы ---
 const fmtBytes = n => { n = +n || 0; const u = ["Б", "КБ", "МБ", "ГБ", "ТБ"]; let i = 0; while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; } return n.toFixed(i ? 1 : 0) + " " + u[i]; };
+const swLocation = s => (s.location || "").trim();
+$("#swLocFilter").addEventListener("change", renderSwitches);
+$("#swGroupLoc").addEventListener("change", renderSwitches);
 function renderSwitches() {
   const badge = $("#swNavCount");
   badge.textContent = switches.length ? switches.length : "";
@@ -867,14 +870,33 @@ function renderSwitches() {
   const minutes = swDefaults.interval_minutes;
   $("#swSchedule").textContent = minutes == null ? "" :
     minutes > 0 ? ` · автоопрос каждые ${minutes} мин` : " · автоопрос выключен";
-  setHtml($("#swRows"), switches.length ? switches.map(s => {
+  const groups = new Map();
+  for (const sw of switches) {
+    const loc = swLocation(sw);
+    if (!groups.has(loc)) groups.set(loc, []);
+    groups.get(loc).push(sw);
+  }
+  const filter = $("#swLocFilter"), selected = filter.value;
+  // Пустое значение — все локации, префикс без имени — коммутаторы без локации.
+  const selectedLoc = selected.slice(1);
+  const locations = [...groups.keys()].filter(Boolean).sort((a, b) => a.localeCompare(b, "ru"));
+  const grouped = $("#swGroupLoc").checked && locations.length > 0;
+  if (groups.has("")) locations.push("");
+  // Сохраняем выбранный фильтр, даже если последний коммутатор перенесли.
+  if (selected && !groups.has(selectedLoc)) locations.push(selectedLoc);
+  setHtml(filter, '<option value="">Все локации</option>' +
+    locations.map(loc => `<option value=":${esc(loc)}">${esc(loc || "Без локации")}</option>`).join(""));
+  filter.value = selected;
+  const rowHtml = s => {
     const busy = swPolling.includes(s.id);
     const name = s.name || s.sys_name || s.ip;
+    const loc = swLocation(s);
+    const locationLabel = loc && !grouped ? ` <span class="sub sw-location" title="${esc(loc)}">· ${esc(loc)}</span>` : "";
     const model = s.model || "";
     const modelShort = s.vendor && model.toLowerCase().startsWith(s.vendor.toLowerCase())
       ? model.slice(s.vendor.length).trim() : model;
     return `<tr>
-      <td><div class="sw-name">${esc(name)}</div><div class="mono sub">${esc(s.ip)} · SNMP ${esc(s.snmp_version)}</div></td>
+      <td><div class="sw-name">${esc(name)}${locationLabel}</div><div class="mono sub">${esc(s.ip)} · SNMP ${esc(s.snmp_version)}</div></td>
       <td class="wrapc">${s.vendor || model ? `<div>${esc(s.vendor || "")} <b>${esc(modelShort)}</b></div><div class="sub">${esc(s.os_version || "")}</div>` : '<span class="muted">—</span>'}</td>
       <td>${s.last_seen ? `<b>${s.ports_up}</b> / ${s.ports_total}${s.uplinks ? `<div class="sub">магистралей: ${s.uplinks}</div>` : ""}` : '<span class="muted">—</span>'}</td>
       <td>${s.last_seen ? s.mac_count : '<span class="muted">—</span>'}</td>
@@ -886,7 +908,19 @@ function renderSwitches() {
         <button class="del swDel" data-id="${s.id}" title="Удалить коммутатор">${swArmed === s.id ? "удалить?" : "✕"}</button>
       </div></td>
     </tr>`;
-  }).join("") : '<tr><td colspan="6" class="muted empty-cell">Коммутаторов пока нет — нажмите «Добавить коммутатор».</td></tr>');
+  };
+  const visible = selected ? groups.get(selectedLoc) || [] : switches;
+  let html;
+  if (!visible.length) {
+    html = `<tr><td colspan="6" class="muted empty-cell">${selected ? "Нет коммутаторов в выбранной локации." : "Коммутаторов пока нет — нажмите «Добавить коммутатор»."}</td></tr>`;
+  } else if (grouped) {
+    html = (selected ? [selectedLoc] : locations).map(loc => {
+      const members = groups.get(loc);
+      return `<tr class="loc-head"><td colspan="6"><b>${esc(loc || "Без локации")}</b> <span class="muted">· коммутаторов: ${members.length}</span></td></tr>` +
+        members.map(rowHtml).join("");
+    }).join("");
+  } else html = visible.map(rowHtml).join("");
+  setHtml($("#swRows"), html);
 }
 function syncSwVer() {
   const v3 = $("#swVer").value === "3";
@@ -907,6 +941,7 @@ function openSwAdd(sw = null) {
   clearSwSecrets();
   $("#swIp").value = sw?.ip || "";
   $("#swName").value = sw?.name || "";
+  $("#swLoc").value = sw?.location || "";
   $("#swUser").value = sw?.snmp_user || "";
   $("#swUser").placeholder = swDefaults.snmp_user || "";
   $("#swComm").placeholder = sw || swDefaults.community ? "" : "public";
@@ -930,7 +965,7 @@ $("#swAdd").onclick = async () => {
   const v = id => $(id).value.trim();
   const msg = $("#swAddMsg");
   if (!v("#swIp")) { msg.innerHTML = '<span class="bad">Укажите IP-адрес коммутатора.</span>'; return; }
-  const body = { ip: v("#swIp"), name: v("#swName"), snmp_version: $("#swVer").value,
+  const body = { ip: v("#swIp"), name: v("#swName"), location: v("#swLoc"), snmp_version: $("#swVer").value,
     community: v("#swComm"), snmp_user: v("#swUser"),
     snmp_auth_proto: $("#swAuthProto").value, snmp_priv_proto: $("#swPrivProto").value,
     snmp_auth_pass: v("#swAuthPass"), snmp_priv_pass: v("#swPrivPass") };

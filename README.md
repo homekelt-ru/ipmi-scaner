@@ -103,8 +103,9 @@ python3 -m ipmi_scanner -c config.toml list
 
 В панели есть раздел **«Коммутаторы»**: Cisco, SNR, MikroTik и другие устройства опрашиваются
 по **SNMP** (v2c — встроенный клиент на stdlib, v3 — через `snmpwalk/snmpget` из пакета net-snmp).
-Для каждого коммутатора задаются IP, название, community или SNMPv3-учётные данные; они хранятся
-в SQLite (файл 600) и не отдаются через API.
+Для каждого коммутатора задаются IP, название, локация, community или SNMPv3-учётные данные; они хранятся
+в SQLite (файл 600), пароли и community не отдаются через API. На странице «Коммутаторы» список можно
+фильтровать и группировать по локациям.
 
 Что собирается с коммутатора:
 - порты: имя, alias, скорость, административное/физическое состояние;
@@ -144,7 +145,7 @@ MAC хоста можно определить кнопкой **«Определ
 | Метод | Путь | Описание |
 |---|---|---|
 | GET | `/api/switches` | список коммутаторов (без паролей) |
-| POST | `/api/switches` | `{"ip", "name", "snmp_version": "2c"\|"3", "community", "snmp_user", ...}` |
+| POST | `/api/switches` | `{"ip", "name", "location", "snmp_version": "2c"\|"3", "community", "snmp_user", ...}` |
 | POST | `/api/switches/update` | `{"id", ...}`; пустые `community`/пароли оставляют прежние значения |
 | POST | `/api/switches/delete` | `{"id": N}` |
 | POST | `/api/switches/poll` | `{"id": N}` или `{"all": true}` |

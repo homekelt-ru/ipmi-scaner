@@ -163,6 +163,12 @@
             <h3>Список коммутаторов</h3>
             <div class="panel-sub">Порты, MAC-таблицы и привязка серверов<span id="swSchedule"></span></div>
           </div>
+          <div class="filter-options sw-filters">
+            <select id="swLocFilter" aria-label="Фильтр по локации коммутатора">
+              <option value="">Все локации</option>
+            </select>
+            <label class="check"><input type="checkbox" id="swGroupLoc"> По локациям</label>
+          </div>
           <div class="row">
             <button class="ghost sm" id="swPollAll">Опросить все</button>
             <button class="sm" id="swAddBtn">Добавить коммутатор</button>
@@ -372,6 +378,7 @@
     <div class="grid">
       <label class="f"><span>IP-адрес</span><input id="swIp" type="text" placeholder="192.168.1.2" autocomplete="off" spellcheck="false"></label>
       <label class="f"><span>Название</span><input id="swName" type="text" placeholder="например, комм. 1 этаж" autocomplete="off"></label>
+      <label class="f"><span>Локация</span><input id="swLoc" type="text" maxlength="100" placeholder="например, ЦОД-1 / склад / офис" autocomplete="off"></label>
       <label class="f"><span>Версия SNMP</span><select id="swVer"><option value="2c">2c</option><option value="3">3</option></select></label>
     </div>
   </fieldset>

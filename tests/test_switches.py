@@ -255,7 +255,7 @@ class HostNetworkStorageTest(unittest.TestCase):
 
     def test_update_switch_preserves_secrets_and_validates(self):
         ok, msg, sid = self.st.add_switch({
-            "ip": "10.0.0.2", "name": "sw1", "community": "c1", "snmp_version": "3",
+            "ip": "10.0.0.2", "name": "sw1", "location": "ЦОД-1", "community": "c1", "snmp_version": "3",
             "snmp_user": "u1", "snmp_auth_proto": "SHA", "snmp_auth_pass": "a1",
             "snmp_priv_proto": "AES", "snmp_priv_pass": "p1"})
         self.assertTrue(ok, msg)
@@ -264,12 +264,18 @@ class HostNetworkStorageTest(unittest.TestCase):
             "community": "", "snmp_auth_pass": "", "snmp_priv_pass": ""})
         self.assertTrue(ok, msg)
         sw = self.st.get_switch(sid, secrets=True)
-        self.assertEqual((sw["ip"], sw["name"], sw["snmp_version"]), ("10.0.0.3", "sw2", "2c"))
+        self.assertEqual((sw["ip"], sw["name"], sw["snmp_version"], sw["location"]),
+                         ("10.0.0.3", "sw2", "2c", "ЦОД-1"))
         self.assertEqual((sw["community"], sw["snmp_auth_pass"], sw["snmp_priv_pass"]), ("c1", "a1", "p1"))
-        ok, msg = self.st.update_switch(sid, {"community": "c2", "snmp_auth_pass": "a2", "snmp_priv_pass": "p2"})
+        ok, msg = self.st.update_switch(sid, {"community": "c2", "snmp_auth_pass": "a2",
+                                              "snmp_priv_pass": "p2", "location": "ЦОД-2"})
         self.assertTrue(ok, msg)
         sw = self.st.get_switch(sid, secrets=True)
-        self.assertEqual((sw["community"], sw["snmp_auth_pass"], sw["snmp_priv_pass"]), ("c2", "a2", "p2"))
+        self.assertEqual((sw["community"], sw["snmp_auth_pass"], sw["snmp_priv_pass"], sw["location"]),
+                         ("c2", "a2", "p2", "ЦОД-2"))
+        ok, msg = self.st.update_switch(sid, {"location": ""})
+        self.assertTrue(ok, msg)
+        self.assertEqual(self.st.get_switch(sid, secrets=True)["location"], "")
         ok, msg, sid2 = self.st.add_switch({"ip": "10.0.0.4"})
         self.assertTrue(ok, msg)
         ok, msg = self.st.update_switch(sid, {"ip": "10.0.0.4"})
@@ -389,14 +395,16 @@ class WebSwitchesTest(unittest.TestCase):
         self.assertEqual(hosts[0]["host_ip"], "192.168.1.10")
         st, r = self.call("POST", "/api/hostnet", {"ip": "10.0.0.10", "host_ip": "bad"})
         self.assertEqual(st, 400)
-        st, r = self.call("POST", "/api/switches", {"ip": "10.0.0.2", "name": "sw1", "community": "secret"})
+        st, r = self.call("POST", "/api/switches", {"ip": "10.0.0.2", "name": "sw1",
+                                                    "location": "Серверная", "community": "secret"})
         self.assertEqual((st, r["ok"]), (200, True))
         sid = r["id"]
         st, r = self.call("POST", "/api/switches", {"ip": "10.0.0.2"})
         self.assertEqual(st, 400)
         data = self.call("GET", "/api/switches")[1]
         sw = data["switches"][0]
-        self.assertEqual((sw["ip"], sw["name"], sw["snmp_version"]), ("10.0.0.2", "sw1", "2c"))
+        self.assertEqual((sw["ip"], sw["name"], sw["snmp_version"], sw["location"]),
+                         ("10.0.0.2", "sw1", "2c", "Серверная"))
         self.assertNotIn("snmp_auth_pass", sw)  # пароли и community не отдаются
         self.assertNotIn("snmp_priv_pass", sw)
         self.assertNotIn("community", sw)
@@ -407,13 +415,13 @@ class WebSwitchesTest(unittest.TestCase):
         # опрос уходит в фон и на недоступный IP скоро завершится ошибкой — API отвечает сразу
         self.assertEqual((st, r["ok"]), (200, True))
         st, r = self.call("POST", "/api/switches/update", {
-            "id": sid, "ip": "10.0.0.22", "name": "sw1-new", "snmp_version": "3",
+            "id": sid, "ip": "10.0.0.22", "name": "sw1-new", "location": "ЦОД-2", "snmp_version": "3",
             "snmp_user": "u1", "snmp_auth_proto": "SHA", "snmp_priv_proto": "AES",
             "community": "", "snmp_auth_pass": "", "snmp_priv_pass": ""})
         self.assertEqual((st, r["ok"]), (200, True))
         sw = self.call("GET", "/api/switches")[1]["switches"][0]
-        self.assertEqual((sw["ip"], sw["name"], sw["snmp_version"], sw["snmp_user"]),
-                         ("10.0.0.22", "sw1-new", "3", "u1"))
+        self.assertEqual((sw["ip"], sw["name"], sw["snmp_version"], sw["snmp_user"], sw["location"]),
+                         ("10.0.0.22", "sw1-new", "3", "u1", "ЦОД-2"))
         self.assertNotIn("community", sw)
         self.assertNotIn("snmp_auth_pass", sw)
         self.assertEqual(self.st.get_switch(sid, secrets=True)["community"], "secret")
@@ -442,6 +450,20 @@ class PollScheduleConfigTest(unittest.TestCase):
             cfg = config_mod.load(None)
         self.assertEqual((cfg.scan.interval_minutes, cfg.bmc.interval_minutes,
                           cfg.switches.interval_minutes), (60, 45, 15))
+
+
+class SwitchLocationMigrationTest(unittest.TestCase):
+    def test_existing_db_gets_location_column(self):
+        import sqlite3
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "old.db")
+            db = sqlite3.connect(path)
+            db.execute("CREATE TABLE switches (id INTEGER PRIMARY KEY, ip TEXT)")
+            db.commit()
+            db.close()
+            st = Storage(path)
+            cols = {r[1] for r in st.db.execute("PRAGMA table_info(switches)")}
+            self.assertIn("location", cols)
 
 
 class ClickHouseTest(unittest.TestCase):

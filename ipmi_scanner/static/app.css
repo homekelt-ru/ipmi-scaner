@@ -404,6 +404,11 @@ button.rack-host:hover:not(:disabled) { background: var(--accent-soft); border-c
 .sw-head { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; justify-content: space-between; padding: 14px 16px; border-bottom: 1px solid var(--line); }
 .sw-head h3 { margin: 0; font-size: 14px; }
 .sw-head .row { gap: 7px; }
+.sw-head .sw-filters { flex: 1 1 var(--rail); min-width: 0; margin: 0; }
+.sw-filters select { flex: 1 1 var(--filter-width); min-width: 0; max-width: min(100%, var(--rail)); }
+.sw-location { display: inline-block; vertical-align: middle; max-width: var(--rail); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 400; }
+.sw-list .loc-head, .sw-list .loc-head:hover td { background: var(--panel-2); }
+.sw-list .loc-head td { white-space: normal; overflow-wrap: anywhere; padding-block: var(--gap-sm); }
 .sw-msg { padding: 8px 16px 0; font-size: 12.5px; }
 .sw-msg:empty { display: none; }
 .sw-list { width: 100%; border-collapse: separate; border-spacing: 0; }
@@ -500,6 +505,9 @@ details.extra summary { cursor: pointer; color: var(--muted); font-size: 12.5px;
 /* --- диалог добавления коммутатора --- */
 #swAddDlg { width: min(640px, 96vw); padding-bottom: 16px; }
 #swAddDlg > fieldset { margin: 14px 20px; }
+@media (min-width: 561px) {
+  #swAddDlg > fieldset:first-of-type .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 #swAddDlg > .dlg-actions, #swAddDlg > #swAddMsg { margin-left: 20px; margin-right: 20px; }
 #swAddDlg > .dlg-actions { margin-top: 14px; margin-bottom: 0; }
 #swAddDlg > #swAddMsg { margin-bottom: 0; }

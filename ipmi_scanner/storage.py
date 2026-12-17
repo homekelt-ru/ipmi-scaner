@@ -135,6 +135,7 @@ CREATE TABLE IF NOT EXISTS switches (
     serial         TEXT NOT NULL DEFAULT '',
     os_version     TEXT NOT NULL DEFAULT '',
     sys_name       TEXT NOT NULL DEFAULT '',
+    location       TEXT NOT NULL DEFAULT '',
     community      TEXT NOT NULL DEFAULT '',
     snmp_version   TEXT NOT NULL DEFAULT '2c',
     snmp_user      TEXT NOT NULL DEFAULT '',
@@ -225,6 +226,9 @@ class Storage:
                           ("rack", "TEXT NOT NULL DEFAULT ''")):
             if name not in cols:
                 self.db.execute(f"ALTER TABLE hosts ADD COLUMN {name} {ddl}")
+        scols = {r[1] for r in self.db.execute("PRAGMA table_info(switches)")}
+        if "location" not in scols:
+            self.db.execute("ALTER TABLE switches ADD COLUMN location TEXT NOT NULL DEFAULT ''")
         self.db.execute("CREATE INDEX IF NOT EXISTS idx_mac_table_mac ON mac_table(mac)")
         self.db.execute("CREATE INDEX IF NOT EXISTS idx_host_addresses_bmc ON host_addresses(bmc_ip)")
         self.db.commit()
@@ -479,6 +483,7 @@ class Storage:
         except ValueError:
             return False, "Нужен IPv4-адрес коммутатора", None
         name = str(data.get("name") or "").strip()[:100]
+        location = str(data.get("location") or "").strip()[:100]
         version = str(data.get("snmp_version") or "2c").lower().replace("v", "")
         if version not in ("2c", "1", "3"):
             return False, "SNMP-версия: 2c или 3", None
@@ -495,6 +500,7 @@ class Storage:
         return True, "", {
             "ip": ip,
             "name": name,
+            "location": location,
             "community": str(data.get("community") or "")[:128],
             "snmp_version": version,
             "snmp_user": str(data.get("snmp_user") or "")[:128],
@@ -512,10 +518,10 @@ class Storage:
             if self.db.execute("SELECT 1 FROM switches WHERE ip=?", (clean["ip"],)).fetchone():
                 return False, "Коммутатор с таким IP уже добавлен", None
             cur = self.db.execute(
-                """INSERT INTO switches (ip, name, community, snmp_version, snmp_user,
+                """INSERT INTO switches (ip, name, location, community, snmp_version, snmp_user,
                        snmp_auth_proto, snmp_auth_pass, snmp_priv_proto, snmp_priv_pass, created)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                (clean["ip"], clean["name"], clean["community"], clean["snmp_version"],
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (clean["ip"], clean["name"], clean["location"], clean["community"], clean["snmp_version"],
                  clean["snmp_user"], clean["snmp_auth_proto"], clean["snmp_auth_pass"],
                  clean["snmp_priv_proto"], clean["snmp_priv_pass"], time.time()),
             )
@@ -530,9 +536,9 @@ class Storage:
             return False, "Коммутатор не найден"
         cur = dict(row)
         merged = {k: cur.get(k) or "" for k in (
-            "ip", "name", "snmp_version", "snmp_auth_proto", "snmp_priv_proto",
+            "ip", "name", "location", "snmp_version", "snmp_auth_proto", "snmp_priv_proto",
             "snmp_user", "snmp_auth_pass", "community", "snmp_priv_pass")}
-        for key in ("ip", "name", "snmp_version", "snmp_user", "snmp_auth_proto", "snmp_priv_proto"):
+        for key in ("ip", "name", "location", "snmp_version", "snmp_user", "snmp_auth_proto", "snmp_priv_proto"):
             if key in data and data[key] is not None:
                 merged[key] = data[key]
         for key in ("community", "snmp_auth_pass", "snmp_priv_pass"):
@@ -545,10 +551,10 @@ class Storage:
             if self.db.execute("SELECT 1 FROM switches WHERE ip=? AND id!=?", (clean["ip"], switch_id)).fetchone():
                 return False, "Коммутатор с таким IP уже добавлен"
             self.db.execute(
-                """UPDATE switches SET ip=?, name=?, community=?, snmp_version=?, snmp_user=?,
+                """UPDATE switches SET ip=?, name=?, location=?, community=?, snmp_version=?, snmp_user=?,
                           snmp_auth_proto=?, snmp_auth_pass=?, snmp_priv_proto=?, snmp_priv_pass=?
                    WHERE id=?""",
-                (clean["ip"], clean["name"], clean["community"], clean["snmp_version"],
+                (clean["ip"], clean["name"], clean["location"], clean["community"], clean["snmp_version"],
                  clean["snmp_user"], clean["snmp_auth_proto"], clean["snmp_auth_pass"],
                  clean["snmp_priv_proto"], clean["snmp_priv_pass"], switch_id),
             )
@@ -578,7 +584,7 @@ class Storage:
     def switches(self) -> list[dict]:
         with self._lock:
             rows = self.db.execute(
-                """SELECT s.id, s.ip, s.name, s.vendor, s.model, s.serial, s.os_version, s.sys_name,
+                """SELECT s.id, s.ip, s.name, s.location, s.vendor, s.model, s.serial, s.os_version, s.sys_name,
                           s.snmp_version, s.snmp_user, s.snmp_auth_proto, s.snmp_priv_proto,
                           s.enabled, s.last_seen, s.last_error, s.created,
                           (SELECT COUNT(*) FROM switch_ports p WHERE p.switch_id=s.id) AS ports_total,
