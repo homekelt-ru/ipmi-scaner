@@ -324,6 +324,8 @@ def make_handler(cfg: Config, storage: Storage, service: ScanService):
                 self._json(storage.hosts())
             elif path == "/api/scans":
                 self._json(storage.scans())
+            elif path == "/api/energy":
+                self._json(storage.power_energy())
             elif path == "/api/iso":
                 ip = parse_qs(urlparse(self.path).query).get("ip", [None])[0]
                 files = isoserver.list_files(cfg.iso.dir) if cfg.iso.dir else []

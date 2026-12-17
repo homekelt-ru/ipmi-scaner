@@ -225,6 +225,21 @@ input[type=checkbox] { accent-color: var(--accent); }
 .kpi .num { font-size: 25px; line-height: 1.2; letter-spacing: -.02em; font-weight: 650; margin-top: 2px; }
 .kpi .num small { font-size: 12px; font-weight: 500; color: var(--muted); letter-spacing: 0; }
 .kpi .sub { margin-top: 2px; }
+.energy-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--gap);
+  margin: 0;
+}
+.energy-grid dt, .energy-grid small { color: var(--muted); font-size: var(--small); font-weight: 500; }
+.energy-grid dd { margin: 0; font-weight: 650; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+#overviewEnergy dd { font-size: var(--icon); }
+.host-energy { margin-top: var(--gap-lg); border-top: thin solid var(--line); padding-top: var(--gap); }
+.host-energy h3 { margin: 0; font-size: var(--body); }
+.host-energy .energy-grid { margin-top: var(--gap-sm); }
+@media (min-width: 561px) {
+  .energy-grid { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+}
 
 /* --- обзор --- */
 .overview-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; margin-bottom: 16px; }

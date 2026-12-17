@@ -30,6 +30,19 @@ def norm_mac(mac: str | None) -> str | None:
     return None
 
 
+def power_watts_value(info: dict | None) -> float | None:
+    """Мощность для замера: число из BMC или 0 для выключенного сервера."""
+    if not isinstance(info, dict):
+        return None
+    watts = info.get("power_watts")
+    state = (info.get("system") or {}).get("power_state")
+    if isinstance(watts, (int, float)) and not isinstance(watts, bool):
+        return max(0.0, float(watts))
+    if state == "Off":
+        return 0.0
+    return None
+
+
 def validate_host_network(p: dict) -> dict:
     """Проверяет и нормализует ручные сетевые параметры сервера (host IPv4)."""
     def ipv4(v, what="IP-адрес"):
@@ -179,6 +192,13 @@ CREATE TABLE IF NOT EXISTS port_counters (
     speed_mbps  INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_port_counters_ts ON port_counters(ts);
+CREATE TABLE IF NOT EXISTS power_samples (
+    ts     REAL NOT NULL,
+    ip     TEXT NOT NULL,
+    watts  REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_power_samples_ip_ts ON power_samples(ip, ts);
+CREATE INDEX IF NOT EXISTS idx_power_samples_ts ON power_samples(ts);
 """
 
 
@@ -331,6 +351,7 @@ class Storage:
         with self._lock:
             self.db.execute("DELETE FROM creds WHERE ip=?", (ip,))
             self.db.execute("DELETE FROM host_addresses WHERE bmc_ip=?", (ip,))
+            self.db.execute("DELETE FROM power_samples WHERE ip=?", (ip,))
             cur = self.db.execute("DELETE FROM hosts WHERE ip=?", (ip,))
             self.db.commit()
             return cur.rowcount > 0
@@ -715,10 +736,15 @@ class Storage:
             if error:
                 self.db.execute("UPDATE hosts SET info_error=? WHERE ip=?", (error, ip))
             else:
+                now = time.time()
                 self.db.execute(
                     "UPDATE hosts SET info=?, info_at=?, info_error=NULL WHERE ip=?",
-                    (json.dumps(info, ensure_ascii=False), time.time(), ip),
+                    (json.dumps(info, ensure_ascii=False), now, ip),
                 )
+                watts = power_watts_value(info)
+                if watts is not None and self.db.execute("SELECT 1 FROM hosts WHERE ip=?", (ip,)).fetchone():
+                    self.db.execute("INSERT INTO power_samples (ts, ip, watts) VALUES (?, ?, ?)",
+                                    (now, ip, watts))
             self.db.commit()
 
     def set_power_state(self, ip: str, state: str) -> None:
@@ -738,7 +764,71 @@ class Storage:
                 sysd["power_state"] = state
             self.db.execute("UPDATE hosts SET info=? WHERE ip=?",
                             (json.dumps(info, ensure_ascii=False), ip))
+            if state == "Off":
+                self.db.execute("INSERT INTO power_samples (ts, ip, watts) VALUES (?, ?, 0)",
+                                (time.time(), ip))
             self.db.commit()
+
+    def record_power_sample(self, ip: str, watts: float, ts: float | None = None) -> None:
+        """Сохраняет замер мощности (Вт) для расчёта электроэнергии."""
+        with self._lock:
+            self.db.execute("INSERT INTO power_samples (ts, ip, watts) VALUES (?, ?, ?)",
+                            (time.time() if ts is None else float(ts), ip, max(0.0, float(watts))))
+            self.db.commit()
+
+    def power_energy(self, now: float | None = None, ips: list[str] | None = None) -> dict:
+        """Считает электроэнергию (кВт·ч) по замерам: час/сутки/неделя/месяц (30 дней)/всё время."""
+        now = time.time() if now is None else float(now)
+        with self._lock:
+            if ips is None:
+                rows = self.db.execute(
+                    "SELECT ip, ts, watts FROM power_samples WHERE watts IS NOT NULL ORDER BY ip, ts"
+                ).fetchall()
+            else:
+                wanted = list(ips)
+                if not wanted:
+                    rows = []
+                else:
+                    marks = ",".join("?" for _ in wanted)
+                    rows = self.db.execute(
+                        f"SELECT ip, ts, watts FROM power_samples WHERE watts IS NOT NULL "
+                        f"AND ip IN ({marks}) ORDER BY ip, ts", wanted
+                    ).fetchall()
+        by_ip: dict[str, list[tuple[float, float]]] = {}
+        for r in rows:
+            by_ip.setdefault(r["ip"], []).append((float(r["ts"]), float(r["watts"])))
+        periods = (("hour", 3600.0), ("day", 86400.0),
+                   ("week", 7 * 86400.0), ("month", 30 * 86400.0))
+        keys = [k for k, _ in periods] + ["all"]
+        totals = {k: 0.0 for k in keys}
+        out_hosts: dict[str, dict] = {}
+        for ip, samples in by_ip.items():
+            vals = {k: 0.0 for k in keys}
+            for idx, (ts, watts) in enumerate(samples):
+                end = samples[idx + 1][0] if idx + 1 < len(samples) else now
+                if end <= ts or watts <= 0:
+                    continue
+                vals["all"] += watts * (end - ts) / 3_600_000.0
+                for key, seconds in periods:
+                    start = max(ts, now - seconds)
+                    stop = min(end, now)
+                    if stop > start:
+                        vals[key] += watts * (stop - start) / 3_600_000.0
+            entry = {k: round(v, 4) for k, v in vals.items()}
+            entry.update({
+                "samples": len(samples),
+                "since": samples[0][0],
+                "last_ts": samples[-1][0],
+                "last_watts": samples[-1][1],
+            })
+            out_hosts[ip] = entry
+            for k in keys:
+                totals[k] += vals[k]
+        return {
+            "now": now,
+            "by_host": out_hosts,
+            "total": {k: round(v, 4) for k, v in totals.items()},
+        }
 
     def scans(self, limit: int = 20) -> list[dict]:
         with self._lock:

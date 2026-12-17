@@ -3,6 +3,7 @@ const esc = v => String(v ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt
 const fmtShort = t => t ? new Date(t * 1000).toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "—";
 const fmt = t => t ? new Date(t * 1000).toLocaleString("ru-RU") : "—";
 let collecting = [], defaultCreds = false, dlgIp = null;
+let energy = null, energyRequest = 0;
 let uidState, ctlBusy = false;
 let hosts = [], scans = [], sortKey = "ip", sortDir = 1, wasRunning = false;
 let switches = [], swPolling = [], swDefaults = {}, swArmed = null, swForm = null;
@@ -219,6 +220,33 @@ function renderScanRows(tbody, list) {
     : '<tr><td colspan="6" class="muted empty-cell">Сканов пока не было.</td></tr>');
 }
 
+const energyPeriods = [
+  ["hour", "За час"], ["day", "За сутки"], ["week", "За неделю"],
+  ["month", "За месяц"], ["all", "Всего"]
+];
+const kWh = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 3 });
+function energyMetrics(values) {
+  return energyPeriods.map(([key, label]) => {
+    const value = values?.[key];
+    const reading = Number.isFinite(value) ? `${kWh.format(value)} <small>кВт·ч</small>` : "—";
+    return `<div><dt>${label}</dt><dd>${reading}</dd></div>`;
+  }).join("");
+}
+async function refreshEnergy() {
+  const request = ++energyRequest;
+  const data = await api("/api/energy").catch(() => null);
+  if (request !== energyRequest) return;
+  if (data?.by_host && data.total && energyPeriods.every(([key]) => Number.isFinite(data.total[key]))) {
+    energy = data;
+  }
+  const hasData = energy && Object.keys(energy.by_host).length > 0;
+  $("#energyNote").textContent = !energy ? "Не удалось загрузить данные об электроэнергии." :
+    hasData ? "Суммарно по серверам · месяц — 30 дней · учёт с первого замера" :
+    "Данные появятся после первого успешного замера мощности BMC.";
+  setHtml($("#overviewEnergy"), energyMetrics(hasData ? energy.total : null));
+  renderDlg();
+}
+
 function renderOverview() {
   const online = hosts.filter(h => h.online).length;
   const withData = hosts.filter(h => h.info).length;
@@ -372,6 +400,7 @@ async function refresh() {
   error.hidden = true;
   hosts = h;
   scans = sc;
+  if (collecting.length && !st.collecting.length) refreshEnergy();
   collecting = st.collecting || []; defaultCreds = !!st.default_creds;
   swPolling = st.polling_switches || [];
   switches = (sw && sw.switches) || []; swDefaults = (sw && sw.defaults) || {};
@@ -520,8 +549,14 @@ function renderDlg() {
   } else if (!h.info_error) {
     html += '<div class="ov-empty muted">Данные о сервере ещё не собраны. Укажите логин и пароль BMC на вкладке «Доступ» и нажмите «Сохранить и собрать данные».</div>';
   }
-  const infoBox = $("#dlgInfo");
-  if (infoBox.innerHTML !== html) infoBox.innerHTML = html;
+  const usage = energy?.by_host[h.ip];
+  const since = usage?.since ? `Учёт с ${fmt(usage.since)} · ` : "";
+  html += `<section class="host-energy">
+    <h3>Электроэнергия</h3>
+    <div class="panel-sub">${usage ? `${since}месяц — 30 дней` : "Нет данных о расходе электроэнергии."}</div>
+    ${usage ? `<dl class="energy-grid">${energyMetrics(usage)}</dl>` : ""}
+  </section>`;
+  setHtml($("#dlgInfo"), html);
   renderHostNetInfo(h);
 }
 function fillHostNet(h) {
@@ -1045,5 +1080,7 @@ try { const p = localStorage.getItem("ipmi_page"); if (p && PAGES.includes(p)) s
 document.querySelectorAll(".inline-msg, .panel-msg, .sw-msg, #ctlMsg, #aiMsg").forEach(el => el.setAttribute("role", "status"));
 document.querySelectorAll(".table-wrap").forEach(el => el.tabIndex = 0);
 refresh();
+refreshEnergy();
 refreshIsoLib();
 setInterval(refresh, 4000);
+setInterval(refreshEnergy, 60000);
