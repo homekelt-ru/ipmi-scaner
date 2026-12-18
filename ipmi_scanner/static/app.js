@@ -907,13 +907,23 @@ function setDeviceCards(cards, key, html) {
     (target || $(`#${key}AddBtn`)).focus({ preventScroll: true });
   }
 }
+function deviceHeader(device, name, model, extra) {
+  const identity = [device.location, name !== device.ip && device.ip, extra].filter(Boolean).join(" · ");
+  const details = [identity, model].filter(Boolean).join(" · ");
+  return `<header>
+    <h4 class="clip" title="${esc(name)}">${esc(name)}</h4>
+    <div class="muted device-meta" title="${esc(details)}">
+      ${identity ? `<span>${esc(identity)}</span>` : ""}
+      ${model ? line(model, "", details) : ""}
+    </div>
+  </header>`;
+}
 function sensorCard(s) {
   const busy = sensorPolling.includes(s.id);
   const name = sensorName(s);
-  const details = [s.location, name !== s.ip && s.ip, s.model,
-    Number.isFinite(s.voltage) && reading(s.voltage, "В")].filter(Boolean).join(" · ");
+  const voltage = Number.isFinite(s.voltage) && s.voltage > 0 ? reading(s.voltage, "В") : "";
   return `<article class="climate-card">
-    <header><h4>${esc(name)}</h4><div class="muted">${esc(details)}</div></header>
+    ${deviceHeader(s, name, s.model, voltage)}
     <dl class="energy-grid">
       <div><dt>Температура</dt><dd>${reading(s.temperature, "°C")}</dd></div>
       <div><dt>Влажность</dt><dd>${reading(s.humidity, "%")}</dd></div>
@@ -944,21 +954,24 @@ function upsRuntime(seconds) {
   if (seconds > 0 && !minutes) return "менее минуты";
   return minutes < 60 ? `${minutes} мин` : `${Math.floor(minutes / 60)} ч ${String(minutes % 60).padStart(2, "0")} мин`;
 }
+function joinReadings(...parts) {
+  return parts.filter(part => part !== "—").join(" · ") || "—";
+}
 function upsCard(u) {
   const name = upsName(u);
-  const details = [u.location, name !== u.ip && u.ip, name !== u.model && u.model,
-    u.firmware && `ПО ${u.firmware}`].filter(Boolean).join(" · ");
-  const apparent = u.load_va >= 1000 ? reading(u.load_va / 1000, "кВА") : reading(u.load_va, "ВА");
+  const model = [name !== u.model && u.model, u.firmware && `ПО ${u.firmware}`].filter(Boolean).join(" · ");
+  const apparent = Number.isFinite(u.load_va) && u.load_va >= 1000 ? reading(u.load_va / 1000, "кВА") : reading(u.load_va, "ВА");
   const warning = ["battery", "bypass", "maintenance_bypass"].includes(u.output_source);
-  const voltage = `${reading(u.input_voltage, "")} / ${reading(u.output_voltage, "")}`;
+  const voltage = Number.isFinite(u.input_voltage) || Number.isFinite(u.output_voltage)
+    ? `${reading(u.input_voltage, "")} / ${reading(u.output_voltage, "")} В` : "—";
   return `<article class="ups-card">
-    <header><h4>${esc(name)}</h4><div class="muted">${esc(details)}</div></header>
+    ${deviceHeader(u, name, model)}
     <div><div class="muted">Активная нагрузка</div><div class="ups-load">${reading(u.load_kw, "кВт")}</div>
       ${u.load_estimated && Number.isFinite(u.load_kw) ? '<div class="muted">оценка по % и номиналу</div>' : ""}</div>
     <dl class="ups-details">
-      <div><dt>Нагрузка</dt><dd>${reading(u.load_percent, "%")} · ${apparent}</dd></div>
-      <div><dt>Батарея</dt><dd>${reading(u.battery_capacity, "%")} · ${upsRuntime(u.battery_runtime)}</dd></div>
-      <div><dt>Вход / выход</dt><dd>${voltage} В · ${reading(u.output_frequency, "Гц")}</dd></div>
+      <div><dt>Нагрузка</dt><dd>${joinReadings(reading(u.load_percent, "%"), apparent)}</dd></div>
+      <div><dt>Батарея</dt><dd>${joinReadings(reading(u.battery_capacity, "%"), upsRuntime(u.battery_runtime))}</dd></div>
+      <div><dt>Вход / выход</dt><dd>${joinReadings(voltage, reading(u.output_frequency, "Гц"))}</dd></div>
       <div><dt>Источник</dt><dd${warning ? ' class="warn"' : ""}>${upsSources.get(u.output_source) || "—"}</dd></div>
     </dl>
     ${deviceFooter(u, "ups", `ИБП ${name}`, upsPolling.includes(u.id))}

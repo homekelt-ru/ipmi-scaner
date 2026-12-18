@@ -242,18 +242,22 @@ input[type=checkbox] { accent-color: var(--accent); }
 }
 
 /* --- обзор --- */
+.devices-grid { align-items: start; }
 #climateCards, #upsCards {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, calc(var(--body) * 23)), 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, calc(var(--body) * 21)), 1fr));
   gap: var(--gap);
 }
 .climate-card, .ups-card {
+  container-type: inline-size;
   display: flex; flex-direction: column; gap: var(--gap-sm);
   min-width: 0; padding: var(--gap); overflow-wrap: anywhere;
   background: var(--panel-2); border: thin solid var(--line); border-radius: var(--radius);
   font-size: var(--small);
 }
 :is(.climate-card, .ups-card) h4 { margin: 0; font-size: var(--body); }
+.device-meta { display: flex; flex-wrap: wrap; column-gap: var(--gap-xs); }
+.device-meta .clip { min-width: 0; flex: 1 1 var(--filter-width); }
 .climate-card .energy-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--gap-xs); }
 .climate-card dd { font-size: var(--title); line-height: 1.25; }
 :is(.climate-card, .ups-card) footer { margin-top: auto; }
@@ -265,6 +269,13 @@ input[type=checkbox] { accent-color: var(--accent); }
 .ups-details div { display: grid; grid-template-columns: 36% 1fr; gap: var(--gap-sm); }
 .ups-details dt { color: var(--muted); }
 .ups-details dd { margin: 0; text-align: right; font-weight: 500; }
+@container (min-width: 44em) {
+  .ups-details { grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: var(--gap-lg); }
+  :is(.climate-card, .ups-card) footer {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--gap-sm);
+  }
+  :is(.climate-card, .ups-card) .row { margin-top: 0; gap: var(--gap-sm); }
+}
 .overview-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; margin-bottom: 16px; }
 .overview-grid > .panel { margin-bottom: 0; }
 .ov-list { display: flex; flex-direction: column; gap: 4px; }

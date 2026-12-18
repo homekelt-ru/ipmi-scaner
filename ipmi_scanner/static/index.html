@@ -71,34 +71,36 @@
         </div>
         <dl class="energy-grid" id="overviewEnergy"></dl>
       </section>
-      <section class="panel" aria-labelledby="climateTitle">
-        <div class="panel-head plain">
-          <div>
-            <h3 id="climateTitle">Климат</h3>
-            <div class="panel-sub">Датчики температуры и влажности<span id="sensorSchedule"></span></div>
+      <div class="overview-grid devices-grid">
+        <section class="panel" aria-labelledby="climateTitle">
+          <div class="panel-head plain">
+            <div>
+              <h3 id="climateTitle">Климат</h3>
+              <div class="panel-sub">Датчики температуры и влажности<span id="sensorSchedule"></span></div>
+            </div>
+            <div class="row">
+              <button class="ghost sm" id="sensorPollAll" aria-label="Опросить все датчики" disabled>Опросить все</button>
+              <button class="sm" id="sensorAddBtn">Добавить датчик</button>
+            </div>
           </div>
-          <div class="row">
-            <button class="ghost sm" id="sensorPollAll" aria-label="Опросить все датчики" disabled>Опросить все</button>
-            <button class="sm" id="sensorAddBtn">Добавить датчик</button>
+          <div id="climateMsg" role="status" class="muted">Загрузка датчиков…</div>
+          <div id="climateCards"></div>
+        </section>
+        <section class="panel" aria-labelledby="upsPanelTitle">
+          <div class="panel-head plain">
+            <div>
+              <h3 id="upsPanelTitle">ИБП</h3>
+              <div class="panel-sub">Нагрузка и батарея по SNMP<span id="upsSchedule"></span></div>
+            </div>
+            <div class="row">
+              <button class="ghost sm" id="upsPollAll" aria-label="Опросить все ИБП" disabled>Опросить все</button>
+              <button class="sm" id="upsAddBtn">Добавить ИБП</button>
+            </div>
           </div>
-        </div>
-        <div id="climateMsg" role="status" class="muted">Загрузка датчиков…</div>
-        <div id="climateCards"></div>
-      </section>
-      <section class="panel" aria-labelledby="upsPanelTitle">
-        <div class="panel-head plain">
-          <div>
-            <h3 id="upsPanelTitle">ИБП</h3>
-            <div class="panel-sub">Нагрузка и батарея по SNMP<span id="upsSchedule"></span></div>
-          </div>
-          <div class="row">
-            <button class="ghost sm" id="upsPollAll" aria-label="Опросить все ИБП" disabled>Опросить все</button>
-            <button class="sm" id="upsAddBtn">Добавить ИБП</button>
-          </div>
-        </div>
-        <div id="upsNote" role="status" class="muted">Загрузка ИБП…</div>
-        <div id="upsCards"></div>
-      </section>
+          <div id="upsNote" role="status" class="muted">Загрузка ИБП…</div>
+          <div id="upsCards"></div>
+        </section>
+      </div>
       <div class="overview-grid">
         <section class="panel">
           <div class="panel-head plain">
