@@ -85,6 +85,20 @@
         <div id="climateMsg" role="status" class="muted">Загрузка датчиков…</div>
         <div id="climateCards"></div>
       </section>
+      <section class="panel" aria-labelledby="upsPanelTitle">
+        <div class="panel-head plain">
+          <div>
+            <h3 id="upsPanelTitle">ИБП</h3>
+            <div class="panel-sub">Нагрузка и батарея по SNMP<span id="upsSchedule"></span></div>
+          </div>
+          <div class="row">
+            <button class="ghost sm" id="upsPollAll" aria-label="Опросить все ИБП" disabled>Опросить все</button>
+            <button class="sm" id="upsAddBtn">Добавить ИБП</button>
+          </div>
+        </div>
+        <div id="upsNote" role="status" class="muted">Загрузка ИБП…</div>
+        <div id="upsCards"></div>
+      </section>
       <div class="overview-grid">
         <section class="panel">
           <div class="panel-head plain">
@@ -400,6 +414,23 @@
     </fieldset>
     <div class="dlg-actions"><button type="submit" id="sensorSave">Добавить</button><button type="button" class="ghost" id="sensorCancel">Отмена</button></div>
     <div id="sensorMsg" class="bad inline-msg" role="status"></div>
+  </form>
+</dialog>
+
+<dialog id="upsDlg" aria-labelledby="upsTitle">
+  <div class="dlg-head"><h2 id="upsTitle">Добавить ИБП</h2><button class="ghost sm" id="upsClose">Закрыть</button></div>
+  <form id="upsForm" class="device-form">
+    <fieldset><legend>Устройство</legend>
+      <div class="grid">
+        <label class="f"><span>IP-адрес</span><input id="upsIp" type="text" placeholder="10.0.0.60" autocomplete="off" spellcheck="false" required></label>
+        <label class="f"><span>Название</span><input id="upsName" type="text" maxlength="100" placeholder="ИБП Eaton 9SX 6000i" autocomplete="off"></label>
+        <label class="f"><span>Локация</span><input id="upsLoc" type="text" maxlength="100" placeholder="например, Северная / серверная" autocomplete="off"></label>
+        <label class="f"><span>Версия SNMP</span><select id="upsVer"><option value="2c">2c</option><option value="1">1</option></select></label>
+        <label class="f wide"><span>Community</span><input id="upsComm" type="password" maxlength="128" placeholder="public" autocomplete="new-password"><small id="upsHint"></small></label>
+      </div>
+    </fieldset>
+    <div class="dlg-actions"><button type="submit" id="upsSave">Добавить</button><button type="button" class="ghost" id="upsCancel">Отмена</button></div>
+    <div id="upsMsg" class="bad inline-msg" role="status"></div>
   </form>
 </dialog>
 

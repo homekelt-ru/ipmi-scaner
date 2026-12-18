@@ -63,6 +63,16 @@ max_parallel = 4
 snmp_version = "1"
 community = "public"
 
+[ups]
+# ИБП Eaton (XUPS-MIB: 9SX, 9PX и др.) по SNMP. По умолчанию раз в 1 минуту; 0 — только вручную.
+interval_minutes = 1
+timeout = 2.0
+retries = 1
+max_parallel = 4
+# Учётные данные SNMP по умолчанию для ИБП без своего community.
+snmp_version = "2c"
+community = "public"
+
 [clickhouse]
 # Необязательно: история счётчиков портов в ClickHouse через HTTP (например http://127.0.0.1:8123).
 # Пусто — счётчики хранятся только в SQLite (последние значения + 30 дней истории).

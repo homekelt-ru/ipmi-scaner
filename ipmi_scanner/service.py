@@ -10,7 +10,7 @@ import urllib.parse
 
 from concurrent.futures import ThreadPoolExecutor
 
-from . import autoinstall, bmc, metrics, scanner, sensors, smbserver, switches
+from . import autoinstall, bmc, metrics, scanner, sensors, smbserver, switches, ups
 from .tunnel import TunnelManager
 from .config import Config
 from .storage import Storage, norm_mac
@@ -93,9 +93,11 @@ class ScanService:
         self._installing: set[str] = set()
         self._polling_switches: set[int] = set()
         self._polling_sensors: set[int] = set()
+        self._polling_ups: set[int] = set()
         self._resolving: set[str] = set()
         self._next_switch_poll: float | None = None
         self._next_sensor_poll: float | None = None
+        self._next_ups_poll: float | None = None
         self._next_collect: float | None = None
         self._next_host_resolve: float | None = None
         self.ch_metrics = (metrics.ClickHouseMetrics(cfg.clickhouse.url, cfg.clickhouse.database,
@@ -125,6 +127,11 @@ class ScanService:
             return sorted(self._polling_sensors)
 
     @property
+    def polling_ups(self) -> list[int]:
+        with self._clock:
+            return sorted(self._polling_ups)
+
+    @property
     def next_collect(self) -> float | None:
         return self._next_collect
 
@@ -135,6 +142,10 @@ class ScanService:
     @property
     def next_sensor_poll(self) -> float | None:
         return self._next_sensor_poll
+
+    @property
+    def next_ups_poll(self) -> float | None:
+        return self._next_ups_poll
 
     def has_default_creds(self) -> bool:
         return bool(self.cfg.bmc.username and self.cfg.bmc.password)
@@ -402,6 +413,66 @@ class ScanService:
                 ok, msg = self.poll_sensors_async()
                 log.info("Плановый опрос датчиков: %s", msg)
                 self._next_sensor_poll = time.time() + interval
+            self._stop.wait(5)
+
+    # --- ИБП Eaton ---
+
+    def _ups_conn(self, row: dict) -> dict:
+        c = self.cfg.ups
+        return {
+            **row,
+            "community": row.get("community") or c.community,
+            "snmp_version": row.get("snmp_version") or c.snmp_version,
+        }
+
+    def poll_ups_async(self, ids: list[int] | None = None) -> tuple[bool, str]:
+        rows = self.storage.ups()
+        if ids is None:
+            ids = [u["id"] for u in rows if u["enabled"]]
+        known = {u["id"] for u in rows}
+        ids = [int(i) for i in ids if int(i) in known]
+        if not ids:
+            return False, "Нет ИБП для опроса" if not rows else "Не выбраны ИБП"
+        with self._clock:
+            ids = [i for i in ids if i not in self._polling_ups]
+            if not ids:
+                return False, "Опрос ИБП уже выполняется"
+            self._polling_ups.update(ids)
+        threading.Thread(target=self._poll_many_ups, args=(ids,), daemon=True).start()
+        return True, f"Опрос ИБП: {len(ids)}"
+
+    def _poll_many_ups(self, ids: list[int]) -> None:
+        workers = max(1, min(self.cfg.ups.max_parallel, len(ids)))
+        with ThreadPoolExecutor(max_workers=workers) as ex:
+            list(ex.map(self._poll_one_ups, ids))
+
+    def _poll_one_ups(self, ups_id: int) -> None:
+        try:
+            row = self.storage.get_ups(ups_id, secrets=True)
+            if not row:
+                return
+            conn = self._ups_conn(row)
+            log.info("Опрос ИБП %s (%s)", row["ip"], row.get("name") or row.get("location") or "")
+            data = ups.poll(conn, timeout=self.cfg.ups.timeout, retries=self.cfg.ups.retries)
+            self.storage.save_ups_poll(ups_id, data)
+        except Exception as e:
+            log.warning("ИБП %s: ошибка опроса: %s", ups_id, e)
+            self.storage.set_ups_error(ups_id, str(e) or type(e).__name__)
+        finally:
+            with self._clock:
+                self._polling_ups.discard(ups_id)
+
+    def ups_loop(self) -> None:
+        interval = self.cfg.ups.interval_minutes * 60
+        if interval <= 0:
+            log.info("Плановый опрос ИБП выключен")
+            return
+        self._next_ups_poll = time.time() + 5
+        while not self._stop.is_set():
+            if self._next_ups_poll and time.time() >= self._next_ups_poll:
+                ok, msg = self.poll_ups_async()
+                log.info("Плановый опрос ИБП: %s", msg)
+                self._next_ups_poll = time.time() + interval
             self._stop.wait(5)
 
     # --- MAC хостов (ARP / Redfish) ---

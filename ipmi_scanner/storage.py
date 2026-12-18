@@ -165,6 +165,34 @@ CREATE TABLE IF NOT EXISTS sensors (
     last_error     TEXT,
     created        REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS ups (
+    id                INTEGER PRIMARY KEY AUTOINCREMENT,
+    ip                TEXT NOT NULL UNIQUE,
+    name              TEXT NOT NULL DEFAULT '',
+    location          TEXT NOT NULL DEFAULT '',
+    community         TEXT NOT NULL DEFAULT '',
+    snmp_version      TEXT NOT NULL DEFAULT '2c',
+    enabled           INTEGER NOT NULL DEFAULT 1,
+    manufacturer      TEXT NOT NULL DEFAULT '',
+    model             TEXT NOT NULL DEFAULT '',
+    firmware          TEXT NOT NULL DEFAULT '',
+    sys_name          TEXT NOT NULL DEFAULT '',
+    load_watts        REAL,
+    load_percent      REAL,
+    load_va           REAL,
+    load_estimated    INTEGER NOT NULL DEFAULT 0,
+    nominal_watts     REAL,
+    input_voltage     REAL,
+    output_voltage    REAL,
+    output_frequency  REAL,
+    battery_capacity  REAL,
+    battery_runtime   REAL,
+    battery_status    TEXT NOT NULL DEFAULT '',
+    output_source     TEXT NOT NULL DEFAULT '',
+    last_seen         REAL,
+    last_error        TEXT,
+    created           REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS switch_ports (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     switch_id   INTEGER NOT NULL,
@@ -790,6 +818,132 @@ class Storage:
     def set_sensor_error(self, sensor_id: int, error: str) -> None:
         with self._lock:
             self.db.execute("UPDATE sensors SET last_error=? WHERE id=?", (error[:500], sensor_id))
+            self.db.commit()
+
+    # --- ИБП (Eaton XUPS-MIB) ---
+
+    @staticmethod
+    def _clean_ups(data: dict) -> tuple[bool, str, dict | None]:
+        ip = str(data.get("ip") or "").strip()
+        try:
+            ip = str(ipaddress.IPv4Address(ip))
+        except ValueError:
+            return False, "Нужен IPv4-адрес ИБП", None
+        name = str(data.get("name") or "").strip()[:100]
+        location = str(data.get("location") or "").strip()[:100]
+        version = str(data.get("snmp_version") or "2c").lower().replace("v", "")
+        if version not in ("1", "2c", "3"):
+            return False, "SNMP-версия: 1, 2c или 3", None
+        if any(ch in str(data.get("community") or "") for ch in ("\n", "\r", "\x00")):
+            return False, "Недопустимые символы в community", None
+        return True, "", {
+            "ip": ip,
+            "name": name,
+            "location": location,
+            "community": str(data.get("community") or "")[:128],
+            "snmp_version": version,
+        }
+
+    def add_ups(self, data: dict) -> tuple[bool, str, int | None]:
+        ok, err, clean = self._clean_ups(data)
+        if not ok or clean is None:
+            return False, err, None
+        with self._lock:
+            if self.db.execute("SELECT 1 FROM ups WHERE ip=?", (clean["ip"],)).fetchone():
+                return False, "ИБП с таким IP уже добавлен", None
+            cur = self.db.execute(
+                """INSERT INTO ups (ip, name, location, community, snmp_version, created)
+                   VALUES (?, ?, ?, ?, ?, ?)""",
+                (clean["ip"], clean["name"], clean["location"], clean["community"],
+                 clean["snmp_version"], time.time()),
+            )
+            self.db.commit()
+            return True, "ИБП добавлен", cur.lastrowid
+
+    def update_ups(self, ups_id: int, data: dict) -> tuple[bool, str]:
+        """Обновляет ИБП. Пустое community оставляет прежнее значение."""
+        with self._lock:
+            row = self.db.execute("SELECT * FROM ups WHERE id=?", (ups_id,)).fetchone()
+        if not row:
+            return False, "ИБП не найден"
+        cur = dict(row)
+        merged = {k: cur.get(k) or "" for k in ("ip", "name", "location", "snmp_version", "community")}
+        for key in ("ip", "name", "location", "snmp_version"):
+            if key in data and data[key] is not None:
+                merged[key] = data[key]
+        if data.get("community") is not None and str(data["community"]) != "":
+            merged["community"] = data["community"]
+        ok, err, clean = self._clean_ups(merged)
+        if not ok or clean is None:
+            return False, err
+        with self._lock:
+            if self.db.execute("SELECT 1 FROM ups WHERE ip=? AND id!=?", (clean["ip"], ups_id)).fetchone():
+                return False, "ИБП с таким IP уже добавлен"
+            self.db.execute(
+                """UPDATE ups SET ip=?, name=?, location=?, community=?, snmp_version=?
+                   WHERE id=?""",
+                (clean["ip"], clean["name"], clean["location"], clean["community"],
+                 clean["snmp_version"], ups_id),
+            )
+            self.db.commit()
+        return True, "ИБП сохранён"
+
+    def delete_ups(self, ups_id: int) -> bool:
+        with self._lock:
+            cur = self.db.execute("DELETE FROM ups WHERE id=?", (ups_id,))
+            self.db.commit()
+            return cur.rowcount > 0
+
+    def get_ups(self, ups_id: int, secrets: bool = True) -> dict | None:
+        with self._lock:
+            r = self.db.execute("SELECT * FROM ups WHERE id=?", (ups_id,)).fetchone()
+        if not r:
+            return None
+        d = dict(r)
+        if not secrets:
+            d.pop("community", None)
+        return d
+
+    def ups(self) -> list[dict]:
+        with self._lock:
+            rows = self.db.execute(
+                """SELECT id, ip, name, location, snmp_version, enabled,
+                          manufacturer, model, firmware, sys_name,
+                          load_watts, load_percent, load_va, load_estimated, nominal_watts,
+                          input_voltage, output_voltage, output_frequency,
+                          battery_capacity, battery_runtime, battery_status, output_source,
+                          last_seen, last_error, created
+                   FROM ups ORDER BY id"""
+            ).fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            d["load_kw"] = round(d["load_watts"] / 1000.0, 4) if d.get("load_watts") is not None else None
+            out.append(d)
+        return out
+
+    def save_ups_poll(self, ups_id: int, data: dict) -> None:
+        now = time.time()
+        with self._lock:
+            self.db.execute(
+                """UPDATE ups SET manufacturer=?, model=?, firmware=?, sys_name=?,
+                          load_watts=?, load_percent=?, load_va=?, load_estimated=?, nominal_watts=?,
+                          input_voltage=?, output_voltage=?, output_frequency=?,
+                          battery_capacity=?, battery_runtime=?, battery_status=?, output_source=?,
+                          last_seen=?, last_error=NULL WHERE id=?""",
+                (data.get("manufacturer", ""), data.get("model", ""), data.get("firmware", ""),
+                 data.get("sys_name", ""), data.get("load_watts"), data.get("load_percent"),
+                 data.get("load_va"), int(bool(data.get("load_estimated"))), data.get("nominal_watts"),
+                 data.get("input_voltage"), data.get("output_voltage"), data.get("output_frequency"),
+                 data.get("battery_capacity"), data.get("battery_runtime"),
+                 data.get("battery_status", ""), data.get("output_source", ""),
+                 now, ups_id),
+            )
+            self.db.commit()
+
+    def set_ups_error(self, ups_id: int, error: str) -> None:
+        with self._lock:
+            self.db.execute("UPDATE ups SET last_error=? WHERE id=?", (error[:500], ups_id))
             self.db.commit()
 
     def switch_ports(self, switch_id: int) -> list[dict]:

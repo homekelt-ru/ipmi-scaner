@@ -5,6 +5,7 @@ const fmt = t => t ? new Date(t * 1000).toLocaleString("ru-RU") : "—";
 let collecting = [], defaultCreds = false, dlgIp = null;
 let energy = null, energyRequest = 0;
 let sensors = [], sensorPolling = [], sensorDefaults = {}, sensorEditor = null;
+let upsList = [], upsPolling = [], upsDefaults = {}, upsEditor = null;
 let uidState, ctlBusy = false;
 let hosts = [], scans = [], sortKey = "ip", sortDir = 1, wasRunning = false;
 let switches = [], swPolling = [], swDefaults = {}, swArmed = null, swForm = null;
@@ -389,9 +390,9 @@ racksGrid.addEventListener("drop", e => {
 
 async function refresh() {
   const error = $("#refreshError");
-  const [st, h, sc, sw, sn] = await Promise.all([
+  const [st, h, sc, sw, sn, power] = await Promise.all([
     api("/api/status"), api("/api/hosts"), api("/api/scans"), api("/api/switches"),
-    api("/api/sensors").catch(() => null)
+    api("/api/sensors").catch(() => null), api("/api/ups").catch(() => null)
   ]).catch(() => []);
   if (!Array.isArray(st?.collecting) || !Array.isArray(h) || !Array.isArray(sc) || !Array.isArray(sw?.switches)) {
     if (error.hidden) error.textContent = "Не удалось обновить панель. Данные могут быть устаревшими. Повторяем автоматически.";
@@ -414,9 +415,16 @@ async function refresh() {
     sensors = sn.sensors;
     sensorDefaults = sn.defaults || {};
   }
+  upsPolling = st.polling_ups || [];
+  const upsLoaded = Array.isArray(power?.ups);
+  if (upsLoaded) {
+    upsList = power.ups;
+    upsDefaults = power.defaults || {};
+  }
   render();
   renderOverview();
   renderClimate(sensorsLoaded);
+  renderUps(upsLoaded);
   renderRacks();
   renderSwitches();
   renderHistory();
@@ -432,7 +440,8 @@ async function refresh() {
     ["Скан сетей", st.interval_minutes, st.next_run],
     ["Опрос серверов", st.collect_interval_minutes, st.next_collect],
     ["Опрос коммутаторов", st.switch_interval_minutes ?? swDefaults.interval_minutes, st.next_switch_poll],
-    ["Опрос датчиков", st.sensor_interval_minutes ?? sensorDefaults.interval_minutes, st.next_sensor_poll]
+    ["Опрос датчиков", st.sensor_interval_minutes ?? sensorDefaults.interval_minutes, st.next_sensor_poll],
+    ["Опрос ИБП", st.ups_interval_minutes ?? upsDefaults.interval_minutes, st.next_ups_poll]
   ].filter(([, minutes]) => minutes != null).map(([label, minutes, next]) =>
     `${label}: ${minutes > 0 ? `каждые ${minutes} мин` : "только вручную"}${next ? ` · ${fmt(next)}` : ""}`
   ).join("\n");
@@ -870,33 +879,46 @@ $("#exportBtn").onclick = async () => {
   try { await navigator.clipboard.writeText(csv); toast("CSV скопирован в буфер обмена."); }
   catch { toast("Не удалось скопировать: используйте GET /api/hosts", true); }
 };
-// --- климат ---
+// --- устройства SNMP на обзоре ---
 const sensorName = s => s.name || s.sys_name || s.ip;
-const sensorNumber = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2 });
-const reading = (value, unit) => Number.isFinite(value) ? `${sensorNumber.format(value)} ${unit}` : "—";
+const upsName = u => u.name || u.model || u.sys_name || u.ip;
+const deviceNumber = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 3 });
+const reading = (value, unit) => Number.isFinite(value) ? `${deviceNumber.format(value)} ${unit}`.trim() : "—";
+function deviceFooter(s, key, label, busy) {
+  const last = s.last_seen
+    ? `${s.last_error ? "Последние успешные показания" : "Обновлено"}: ${fmtShort(s.last_seen)}`
+    : s.last_error ? "Нет успешных опросов" : "Не опрашивался";
+  return `${s.last_error ? `<div class="bad device-error" title="${esc(s.last_error)}">Ошибка: ${esc(s.last_error)}</div>` : ""}
+    <footer>
+      <div class="muted">${busy ? '<span class="spin"></span>Опрос… · ' : ""}${last}</div>
+      <div class="row" data-${key}="${s.id}">
+        <button class="ghost sm" data-action="poll" aria-label="Опросить ${esc(label)}" ${busy ? "disabled" : ""}>Опросить</button>
+        <button class="ghost sm" data-action="edit" aria-label="Изменить ${esc(label)}">Изменить</button>
+        <button class="del" data-action="delete" aria-label="Удалить ${esc(label)}" title="Удалить ${esc(label)}">✕</button>
+      </div>
+    </footer>`;
+}
+function setDeviceCards(cards, key, html) {
+  const active = document.activeElement;
+  const id = active?.closest(`[data-${key}]`)?.dataset[key];
+  setHtml(cards, html);
+  if (id && !active.isConnected) {
+    const target = cards.querySelector(`[data-${key}="${id}"] [data-action="${active.dataset.action}"]:enabled`);
+    (target || $(`#${key}AddBtn`)).focus({ preventScroll: true });
+  }
+}
 function sensorCard(s) {
   const busy = sensorPolling.includes(s.id);
   const name = sensorName(s);
   const details = [s.location, name !== s.ip && s.ip, s.model,
     Number.isFinite(s.voltage) && reading(s.voltage, "В")].filter(Boolean).join(" · ");
-  const last = s.last_seen
-    ? `${s.last_error ? "Последние успешные показания" : "Обновлено"}: ${fmtShort(s.last_seen)}`
-    : s.last_error ? "Нет успешных опросов" : "Не опрашивался";
   return `<article class="climate-card">
     <header><h4>${esc(name)}</h4><div class="muted">${esc(details)}</div></header>
     <dl class="energy-grid">
       <div><dt>Температура</dt><dd>${reading(s.temperature, "°C")}</dd></div>
       <div><dt>Влажность</dt><dd>${reading(s.humidity, "%")}</dd></div>
     </dl>
-    ${s.last_error ? `<div class="bad climate-error" title="${esc(s.last_error)}">Ошибка: ${esc(s.last_error)}</div>` : ""}
-    <footer>
-      <div class="muted">${busy ? '<span class="spin"></span>Опрос… · ' : ""}${last}</div>
-      <div class="row" data-sensor="${s.id}">
-        <button class="ghost sm" data-action="poll" aria-label="Опросить датчик ${esc(name)}" ${busy ? "disabled" : ""}>Опросить</button>
-        <button class="ghost sm" data-action="edit" aria-label="Изменить датчик ${esc(name)}">Изменить</button>
-        <button class="del" data-action="delete" aria-label="Удалить датчик ${esc(name)}" title="Удалить датчик">✕</button>
-      </div>
-    </footer>
+    ${deviceFooter(s, "sensor", `датчик ${name}`, busy)}
   </article>`;
 }
 function renderClimate(loaded) {
@@ -908,83 +930,139 @@ function renderClimate(loaded) {
   const note = !loaded ? "Не удалось обновить данные датчиков. Повторяем автоматически." :
     sensors.length ? "" : "Датчиков пока нет. Добавьте датчик температуры и влажности (например, SNR ERD-2.3), чтобы видеть показания здесь.";
   if (msg.textContent !== note) msg.textContent = note;
-  const cards = $("#climateCards");
-  const active = document.activeElement;
-  const id = active?.closest("[data-sensor]")?.dataset.sensor;
-  setHtml(cards, sensors.map(sensorCard).join(""));
-  if (id && !active.isConnected) {
-    const target = cards.querySelector(`[data-sensor="${id}"] [data-action="${active.dataset.action}"]:enabled`);
-    (target || $("#sensorAddBtn")).focus({ preventScroll: true });
-  }
+  setDeviceCards($("#climateCards"), "sensor", sensors.map(sensorCard).join(""));
+}
+const upsSources = new Map(Object.entries({
+  normal: "норма", battery: "батарея", bypass: "байпас", maintenance_bypass: "сервисный байпас",
+  booster: "ступенчатая стабилизация", reducer: "ступенчатая стабилизация",
+  parallel_capacity: "параллельная работа", parallel_redundant: "параллельная работа",
+  high_efficiency: "эко-режим", other: "другое"
+}));
+function upsRuntime(seconds) {
+  if (!Number.isFinite(seconds) || seconds < 0) return "—";
+  const minutes = Math.floor(seconds / 60);
+  if (seconds > 0 && !minutes) return "менее минуты";
+  return minutes < 60 ? `${minutes} мин` : `${Math.floor(minutes / 60)} ч ${String(minutes % 60).padStart(2, "0")} мин`;
+}
+function upsCard(u) {
+  const name = upsName(u);
+  const details = [u.location, name !== u.ip && u.ip, name !== u.model && u.model,
+    u.firmware && `ПО ${u.firmware}`].filter(Boolean).join(" · ");
+  const apparent = u.load_va >= 1000 ? reading(u.load_va / 1000, "кВА") : reading(u.load_va, "ВА");
+  const warning = ["battery", "bypass", "maintenance_bypass"].includes(u.output_source);
+  const voltage = `${reading(u.input_voltage, "")} / ${reading(u.output_voltage, "")}`;
+  return `<article class="ups-card">
+    <header><h4>${esc(name)}</h4><div class="muted">${esc(details)}</div></header>
+    <div><div class="muted">Активная нагрузка</div><div class="ups-load">${reading(u.load_kw, "кВт")}</div>
+      ${u.load_estimated && Number.isFinite(u.load_kw) ? '<div class="muted">оценка по % и номиналу</div>' : ""}</div>
+    <dl class="ups-details">
+      <div><dt>Нагрузка</dt><dd>${reading(u.load_percent, "%")} · ${apparent}</dd></div>
+      <div><dt>Батарея</dt><dd>${reading(u.battery_capacity, "%")} · ${upsRuntime(u.battery_runtime)}</dd></div>
+      <div><dt>Вход / выход</dt><dd>${voltage} В · ${reading(u.output_frequency, "Гц")}</dd></div>
+      <div><dt>Источник</dt><dd${warning ? ' class="warn"' : ""}>${upsSources.get(u.output_source) || "—"}</dd></div>
+    </dl>
+    ${deviceFooter(u, "ups", `ИБП ${name}`, upsPolling.includes(u.id))}
+  </article>`;
+}
+function renderUps(loaded) {
+  const minutes = upsDefaults.interval_minutes;
+  $("#upsSchedule").textContent = minutes == null ? "" : minutes === 1 ? " · автоопрос каждую минуту" :
+    minutes > 0 ? ` · автоопрос каждые ${minutes} мин` : " · опрос только вручную";
+  $("#upsPollAll").disabled = !upsList.length || upsPolling.length > 0;
+  const msg = $("#upsNote");
+  const note = !loaded ? "Не удалось обновить данные ИБП. Повторяем автоматически." :
+    upsList.length ? "" : "ИБП пока нет. Добавьте ИБП Eaton (например, 9SX 6000i), чтобы видеть нагрузку в кВт и состояние батареи.";
+  if (msg.textContent !== note) msg.textContent = note;
+  setDeviceCards($("#upsCards"), "ups", upsList.map(upsCard).join(""));
 }
 function openSensor(s = null) {
   sensorEditor = { id: s?.id };
-  $("#sensorTitle").textContent = s ? "Изменить датчик" : "Добавить датчик";
-  $("#sensorSave").textContent = s ? "Сохранить" : "Добавить";
-  $("#sensorSave").disabled = false;
-  $("#sensorMsg").textContent = "";
-  $("#sensorIp").value = s?.ip || "";
-  $("#sensorName").value = s?.name || "";
-  $("#sensorLoc").value = s?.location || "";
-  $("#sensorVer").value = (s ?? sensorDefaults).snmp_version === "2c" ? "2c" : "1";
-  $("#sensorComm").value = "";
-  $("#sensorComm").placeholder = s ? "" : "public";
-  $("#sensorHint").textContent = s ? "Пусто — оставить прежнее значение community." :
+  openDevice("sensor", "датчик", s, (s ?? sensorDefaults).snmp_version === "2c" ? "2c" : "1");
+}
+function openUps(u = null) {
+  upsEditor = { id: u?.id };
+  openDevice("ups", "ИБП", u, (u ?? upsDefaults).snmp_version === "1" ? "1" : "2c");
+}
+function openDevice(key, label, s, version) {
+  const field = suffix => $(`#${key}${suffix}`);
+  field("Title").textContent = `${s ? "Изменить" : "Добавить"} ${label}`;
+  field("Save").textContent = s ? "Сохранить" : "Добавить";
+  field("Save").disabled = false;
+  field("Msg").textContent = "";
+  field("Ip").value = s?.ip || "";
+  field("Name").value = s?.name || "";
+  field("Loc").value = s?.location || "";
+  field("Ver").value = version;
+  field("Comm").value = "";
+  field("Comm").placeholder = s ? "" : "public";
+  field("Hint").textContent = s ? "Пусто — оставить прежнее значение community." :
     "Пусто — используется значение по умолчанию из конфига.";
-  $("#sensorDlg").showModal();
-  $("#sensorIp").focus();
+  field("Dlg").showModal();
+  field("Ip").focus();
 }
-$("#sensorAddBtn").onclick = () => openSensor();
-$("#sensorClose").onclick = $("#sensorCancel").onclick = () => $("#sensorDlg").close();
-$("#sensorDlg").addEventListener("close", () => { $("#sensorComm").value = ""; });
-const sensorPost = (action, body) => api("/api/sensors" + action, body)
-  .catch(() => ({ ok: false, message: "Нет связи с сервером." }));
-async function pollSensors(body) {
-  const r = await sensorPost("/poll", body);
-  if (!r.ok) toast(r.message || "Не удалось запустить опрос.", true);
-  await refresh();
-}
-$("#sensorPollAll").onclick = () => pollSensors({ all: true });
-$("#sensorForm").onsubmit = async e => {
-  e.preventDefault();
-  const editor = sensorEditor;
-  const editing = editor.id != null;
-  const body = {
-    ip: $("#sensorIp").value.trim(), name: $("#sensorName").value.trim(), location: $("#sensorLoc").value.trim(),
-    snmp_version: $("#sensorVer").value, community: $("#sensorComm").value.trim()
-  };
-  if (editing) body.id = editor.id;
-  $("#sensorSave").disabled = true;
-  $("#sensorMsg").textContent = "";
-  const r = await sensorPost(editing ? "/update" : "", body);
-  const current = editor === sensorEditor && $("#sensorDlg").open;
-  if (!r.ok) {
-    const error = r.message || "Не удалось сохранить датчик.";
-    if (current) {
-      $("#sensorMsg").textContent = error;
-      $("#sensorSave").disabled = false;
-    } else toast(error, true);
-    return;
+function bindDevice({ key, label, path, cards, list, editor, open, name }) {
+  const field = suffix => $(`#${key}${suffix}`);
+  const post = (action, body) => api(path + action, body)
+    .catch(() => ({ ok: false, message: "Нет связи с сервером." }));
+  async function poll(body) {
+    const r = await post("/poll", body);
+    if (!r.ok) toast(r.message || "Не удалось запустить опрос.", true);
+    await refresh();
   }
-  if (current) $("#sensorDlg").close();
-  toast(r.message || "Датчик сохранён.");
-  await refresh();
-  const id = editor.id ?? r.id;
-  if (id != null) await pollSensors({ id });
-};
-$("#climateCards").addEventListener("click", async e => {
-  const button = e.target.closest("button[data-action]");
-  if (!button) return;
-  const id = +button.closest("[data-sensor]").dataset.sensor;
-  const sensor = sensors.find(s => s.id === id);
-  if (!sensor) return;
-  const action = button.dataset.action;
-  if (action === "edit") return openSensor(sensor);
-  if (action === "poll") return pollSensors({ id });
-  if (action !== "delete" || !await askConfirm(`Удалить датчик «${sensorName(sensor)}»?`, "Удалить")) return;
-  const r = await sensorPost("/delete", { id });
-  toast(r.message || (r.ok ? "Датчик удалён." : "Не удалось удалить датчик."), !r.ok);
-  await refresh();
+  const dlg = field("Dlg");
+  field("AddBtn").onclick = () => open();
+  field("Close").onclick = field("Cancel").onclick = () => dlg.close();
+  dlg.addEventListener("close", () => { field("Comm").value = ""; });
+  field("PollAll").onclick = () => poll({ all: true });
+  field("Form").onsubmit = async e => {
+    e.preventDefault();
+    const session = editor();
+    const editing = session.id != null;
+    const body = {
+      ip: field("Ip").value.trim(), name: field("Name").value.trim(), location: field("Loc").value.trim(),
+      snmp_version: field("Ver").value, community: field("Comm").value.trim()
+    };
+    if (editing) body.id = session.id;
+    field("Save").disabled = true;
+    field("Msg").textContent = "";
+    const r = await post(editing ? "/update" : "", body);
+    const current = session === editor() && dlg.open;
+    if (!r.ok) {
+      const error = r.message || `Не удалось сохранить ${label}.`;
+      if (current) {
+        field("Msg").textContent = error;
+        field("Save").disabled = false;
+      } else toast(error, true);
+      return;
+    }
+    if (current) dlg.close();
+    toast(r.message || "Настройки сохранены.");
+    await refresh();
+    const id = session.id ?? r.id;
+    if (id != null) await poll({ id });
+  };
+  cards.addEventListener("click", async e => {
+    const button = e.target.closest("button[data-action]");
+    if (!button) return;
+    const id = +button.closest(`[data-${key}]`).dataset[key];
+    const device = list().find(s => s.id === id);
+    if (!device) return;
+    const action = button.dataset.action;
+    if (action === "edit") return open(device);
+    if (action === "poll") return poll({ id });
+    if (action !== "delete" || !await askConfirm(`Удалить ${label} «${name(device)}»?`, "Удалить")) return;
+    const r = await post("/delete", { id });
+    toast(r.message || (r.ok ? "Устройство удалено." : `Не удалось удалить ${label}.`), !r.ok);
+    await refresh();
+  });
+}
+bindDevice({
+  key: "sensor", label: "датчик", path: "/api/sensors", cards: $("#climateCards"),
+  list: () => sensors, editor: () => sensorEditor, open: openSensor, name: sensorName
+});
+bindDevice({
+  key: "ups", label: "ИБП", path: "/api/ups", cards: $("#upsCards"),
+  list: () => upsList, editor: () => upsEditor, open: openUps, name: upsName
 });
 
 // --- коммутаторы ---

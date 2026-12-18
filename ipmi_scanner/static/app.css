@@ -242,24 +242,29 @@ input[type=checkbox] { accent-color: var(--accent); }
 }
 
 /* --- обзор --- */
-#climateCards {
+#climateCards, #upsCards {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(100%, calc(var(--body) * 23)), 1fr));
   gap: var(--gap);
 }
-.climate-card {
+.climate-card, .ups-card {
   display: flex; flex-direction: column; gap: var(--gap-sm);
   min-width: 0; padding: var(--gap); overflow-wrap: anywhere;
   background: var(--panel-2); border: thin solid var(--line); border-radius: var(--radius);
   font-size: var(--small);
 }
-.climate-card h4 { margin: 0; font-size: var(--body); }
+:is(.climate-card, .ups-card) h4 { margin: 0; font-size: var(--body); }
 .climate-card .energy-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--gap-xs); }
 .climate-card dd { font-size: var(--title); line-height: 1.25; }
-.climate-card footer { margin-top: auto; }
-.climate-card .row { margin-top: var(--gap-sm); gap: var(--gap-xs); }
-.climate-card .del { margin-left: auto; }
-.climate-error { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+:is(.climate-card, .ups-card) footer { margin-top: auto; }
+:is(.climate-card, .ups-card) .row { margin-top: var(--gap-sm); gap: var(--gap-xs); }
+:is(.climate-card, .ups-card) .del { margin-left: auto; }
+.device-error { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.ups-load { font-size: var(--title); font-weight: 650; line-height: 1.25; }
+.ups-details { display: grid; gap: var(--gap-xs); margin: 0; font-variant-numeric: tabular-nums; }
+.ups-details div { display: grid; grid-template-columns: 36% 1fr; gap: var(--gap-sm); }
+.ups-details dt { color: var(--muted); }
+.ups-details dd { margin: 0; text-align: right; font-weight: 500; }
 .overview-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; margin-bottom: 16px; }
 .overview-grid > .panel { margin-bottom: 0; }
 .ov-list { display: flex; flex-direction: column; gap: 4px; }
@@ -520,8 +525,8 @@ details.extra summary { cursor: pointer; color: var(--muted); font-size: 12.5px;
 .netdetails .chip { margin: 0; }
 .net-empty { color: var(--muted); font-size: 12.5px; }
 
-/* --- диалоги коммутатора и датчика --- */
-#swAddDlg, #sensorDlg { width: min(640px, 96vw); padding-bottom: 16px; }
+/* --- диалоги устройств SNMP --- */
+#swAddDlg, #sensorDlg, #upsDlg { width: min(640px, 96vw); padding-bottom: 16px; }
 .device-form > fieldset { margin: 14px 20px; }
 @media (min-width: 561px) {
   .device-form > fieldset:first-of-type .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }

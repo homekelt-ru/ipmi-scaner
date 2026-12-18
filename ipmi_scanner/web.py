@@ -352,6 +352,9 @@ def make_handler(cfg: Config, storage: Storage, service: ScanService):
                     "polling_sensors": service.polling_sensors,
                     "next_sensor_poll": service.next_sensor_poll,
                     "sensor_interval_minutes": cfg.sensors.interval_minutes,
+                    "polling_ups": service.polling_ups,
+                    "next_ups_poll": service.next_ups_poll,
+                    "ups_interval_minutes": cfg.ups.interval_minutes,
                     "clickhouse": bool(cfg.clickhouse.url),
                 })
             elif path == "/api/switches":
@@ -373,6 +376,15 @@ def make_handler(cfg: Config, storage: Storage, service: ScanService):
                         "snmp_version": cfg.sensors.snmp_version,
                         "community": "задан по умолчанию" if cfg.sensors.community else "",
                         "interval_minutes": cfg.sensors.interval_minutes,
+                    },
+                })
+            elif path == "/api/ups":
+                self._json({
+                    "ups": storage.ups(),
+                    "defaults": {
+                        "snmp_version": cfg.ups.snmp_version,
+                        "community": "задан по умолчанию" if cfg.ups.community else "",
+                        "interval_minutes": cfg.ups.interval_minutes,
                     },
                 })
             elif path == "/api/switch_ports":
@@ -427,6 +439,7 @@ def make_handler(cfg: Config, storage: Storage, service: ScanService):
                           "/api/power", "/api/uid",
                           "/api/switches", "/api/switches/update", "/api/switches/delete", "/api/switches/poll",
                           "/api/sensors", "/api/sensors/update", "/api/sensors/delete", "/api/sensors/poll",
+                          "/api/ups", "/api/ups/update", "/api/ups/delete", "/api/ups/poll",
                           "/api/hostnet", "/api/resolve"):
                 # без пароля панели принимать пароли BMC и SNMP можно только на loopback
                 if not cfg.web.password and cfg.web.listen not in ("127.0.0.1", "localhost", "::1"):
@@ -522,6 +535,44 @@ def make_handler(cfg: Config, storage: Storage, service: ScanService):
                             self._json({"ok": False, "message": "Некорректный id"}, 400)
                             return
                     ok, msg = service.poll_sensors_async(ids)
+                    self._json({"ok": ok, "message": msg}, 200 if ok else 409)
+                elif path == "/api/ups":
+                    data = dict(body)
+                    data.setdefault("snmp_version", cfg.ups.snmp_version)
+                    data.setdefault("community", cfg.ups.community)
+                    ok, msg, uid = storage.add_ups(data)
+                    self._json({"ok": ok, "message": msg, "id": uid}, 200 if ok else 400)
+                elif path == "/api/ups/update":
+                    try:
+                        uid = int(body.get("id"))
+                    except (TypeError, ValueError):
+                        self._json({"ok": False, "message": "Некорректный id"}, 400)
+                        return
+                    ok, msg = storage.update_ups(uid, body)
+                    self._json({"ok": ok, "message": msg}, 200 if ok else 400)
+                elif path == "/api/ups/delete":
+                    try:
+                        uid = int(body.get("id"))
+                    except (TypeError, ValueError):
+                        self._json({"ok": False, "message": "Некорректный id"}, 400)
+                        return
+                    ok = storage.delete_ups(uid)
+                    self._json({"ok": ok, "message": "ИБП удалён" if ok else "Не найден"}, 200 if ok else 404)
+                elif path == "/api/ups/poll":
+                    ids = None
+                    if not body.get("all"):
+                        raw_ids = body.get("ids")
+                        if raw_ids is None and body.get("id") is not None:
+                            raw_ids = [body.get("id")]
+                        if not isinstance(raw_ids, list) or not raw_ids:
+                            self._json({"ok": False, "message": "Укажите id ИБП или all: true"}, 400)
+                            return
+                        try:
+                            ids = [int(x) for x in raw_ids]
+                        except (TypeError, ValueError):
+                            self._json({"ok": False, "message": "Некорректный id"}, 400)
+                            return
+                    ok, msg = service.poll_ups_async(ids)
                     self._json({"ok": ok, "message": msg}, 200 if ok else 409)
                 elif path == "/api/hostnet":
                     ip = str(body.get("ip", ""))

@@ -86,6 +86,17 @@ class SensorConfig:
 
 
 @dataclass
+class UpsConfig:
+    # опрос ИБП Eaton по SNMP; 0 — только вручную
+    interval_minutes: int = 1
+    timeout: float = 2.0
+    retries: int = 1
+    max_parallel: int = 4
+    snmp_version: str = "2c"
+    community: str = "public"
+
+
+@dataclass
 class ClickHouseConfig:
     # необязательная история счётчиков портов; пусто — только SQLite (последние значения и 30 дней истории)
     url: str = ""
@@ -103,6 +114,7 @@ class Config:
     tunnel: TunnelConfig = field(default_factory=TunnelConfig)
     switches: SwitchConfig = field(default_factory=SwitchConfig)
     sensors: SensorConfig = field(default_factory=SensorConfig)
+    ups: UpsConfig = field(default_factory=UpsConfig)
     clickhouse: ClickHouseConfig = field(default_factory=ClickHouseConfig)
     database: str = "./data/ipmi.db"
 
@@ -155,6 +167,12 @@ _ENV = {
     "IPMI_SENSOR_MAX_PARALLEL": ("sensors", "max_parallel", int),
     "IPMI_SENSOR_SNMP_VERSION": ("sensors", "snmp_version", str),
     "IPMI_SENSOR_COMMUNITY": ("sensors", "community", str),
+    "IPMI_UPS_INTERVAL_MINUTES": ("ups", "interval_minutes", int),
+    "IPMI_UPS_TIMEOUT": ("ups", "timeout", float),
+    "IPMI_UPS_RETRIES": ("ups", "retries", int),
+    "IPMI_UPS_MAX_PARALLEL": ("ups", "max_parallel", int),
+    "IPMI_UPS_SNMP_VERSION": ("ups", "snmp_version", str),
+    "IPMI_UPS_COMMUNITY": ("ups", "community", str),
     "IPMI_CLICKHOUSE_URL": ("clickhouse", "url", str),
     "IPMI_CLICKHOUSE_DATABASE": ("clickhouse", "database", str),
     "IPMI_CLICKHOUSE_TABLE": ("clickhouse", "table", str),
@@ -188,6 +206,9 @@ def load(path: str | None) -> Config:
         for k, v in raw.get("sensors", {}).items():
             if hasattr(cfg.sensors, k):
                 setattr(cfg.sensors, k, v)
+        for k, v in raw.get("ups", {}).items():
+            if hasattr(cfg.ups, k):
+                setattr(cfg.ups, k, v)
         for k, v in raw.get("clickhouse", {}).items():
             if hasattr(cfg.clickhouse, k):
                 setattr(cfg.clickhouse, k, v)
