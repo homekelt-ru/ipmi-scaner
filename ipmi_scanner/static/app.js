@@ -914,7 +914,7 @@ function deviceHeader(device, name, model, extra) {
     <h4 class="clip" title="${esc(name)}">${esc(name)}</h4>
     <div class="muted device-meta" title="${esc(details)}">
       ${identity ? `<span>${esc(identity)}</span>` : ""}
-      ${model ? line(model, "", details) : ""}
+      ${model ? line(identity ? `· ${model}` : model, "", details) : ""}
     </div>
   </header>`;
 }
