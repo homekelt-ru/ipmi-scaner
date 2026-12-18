@@ -1,6 +1,7 @@
 import http.client
 import json
 import os
+import socket
 import sys
 import tempfile
 import threading
@@ -55,6 +56,102 @@ class SensorPollTest(unittest.TestCase):
         client = FakeSensorClient({snmp.OID_SYS_DESCR: b"switch", sensors.OID_SNR_ERD_TEMPERATURE: None})
         with self.assertRaises(snmp.SnmpError):
             sensors.poll({"ip": "10.0.0.50"}, client=client)
+
+
+class SnmpV1Test(unittest.TestCase):
+    def test_make_client_version_and_sensor_default(self):
+        from ipmi_scanner.config import SensorConfig
+        self.assertEqual(SensorConfig().snmp_version, "1")
+        c1 = snmp.make_client("127.0.0.1", {"snmp_version": "1", "community": "public"})
+        c2 = snmp.make_client("127.0.0.1", {"snmp_version": "2c", "community": "public"})
+        self.assertEqual((c1.version, c2.version), (0, 1))
+
+    def test_v1_wire_get_no_such_name_and_walk_getnext(self):
+        srv = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        srv.bind(("127.0.0.1", 0))
+        port = srv.getsockname()[1]
+        data = {
+            snmp.OID_SYS_DESCR: b"SNR ERD-2S",
+            snmp.OID_SYS_NAME: b"SNR ERD-2.3",
+            sensors.OID_SNR_ERD_TEMPERATURE: 24,
+            sensors.OID_SNR_ERD_VOLTAGE: 505,
+            # humidity отсутствует: SNMPv1 вернёт noSuchName
+        }
+        seen_versions = []
+        seen_pdus = []
+        stop = threading.Event()
+
+        def serve():
+            srv.settimeout(0.2)
+            while not stop.is_set():
+                try:
+                    pkt, addr = srv.recvfrom(4096)
+                except socket.timeout:
+                    continue
+                except OSError:
+                    break
+                _t, seq, _ = snmp._read_tlv(pkt, 0)
+                _t, ver_raw, p = snmp._read_tlv(seq, 0)
+                req_ver = snmp._decode_int(ver_raw)
+                seen_versions.append(req_ver)
+                _t, _comm, p = snmp._read_tlv(seq, p)
+                ptag, pdu, _ = snmp._read_tlv(seq, p)
+                seen_pdus.append(ptag)
+                _t, rid_raw, p = snmp._read_tlv(pdu, 0)
+                req_id = snmp._decode_int(rid_raw)
+                _t, _e, p = snmp._read_tlv(pdu, p)
+                _t, _i, p = snmp._read_tlv(pdu, p)
+                _t, vbs, _ = snmp._read_tlv(pdu, p)
+                _t, item, _ = snmp._read_tlv(vbs, 0)
+                _t, oid_raw, _ = snmp._read_tlv(item, 0)
+                oid = snmp._decode_oid(oid_raw)
+                def reply(oids_vals, err=0):
+                    vb = []
+                    for o, val in oids_vals:
+                        if val is None:
+                            vtlv = snmp._tlv(snmp._TAG_NULL, b"")
+                        elif isinstance(val, bytes):
+                            vtlv = snmp._tlv(snmp._TAG_OCTETS, val)
+                        else:
+                            vtlv = snmp._tlv(snmp._TAG_INT, snmp._enc_int(val))
+                        vb.append(snmp._tlv(0x30, snmp.encode_oid(o) + vtlv))
+                    resp_pdu = snmp._tlv(snmp._PDU_RESPONSE,
+                                         snmp._tlv(snmp._TAG_INT, snmp._enc_int(req_id))
+                                         + snmp._tlv(snmp._TAG_INT, snmp._enc_int(err))
+                                         + snmp._tlv(snmp._TAG_INT, b"\x00")
+                                         + snmp._tlv(0x30, b"".join(vb)))
+                    resp = snmp._tlv(0x30, snmp._tlv(snmp._TAG_INT, snmp._enc_int(req_ver))
+                                     + snmp._tlv(snmp._TAG_OCTETS, b"public") + resp_pdu)
+                    srv.sendto(resp, addr)
+                if ptag == snmp._PDU_GET:
+                    if oid in data:
+                        reply([(oid, data[oid])])
+                    else:
+                        reply([(oid, None)], err=2)  # noSuchName
+                else:
+                    keys = sorted(k for k in data if k > oid)
+                    if keys:
+                        reply([(keys[0], data[keys[0]])])
+                    else:
+                        reply([(oid, None)], err=2)
+
+        th = threading.Thread(target=serve, daemon=True)
+        th.start()
+        try:
+            c = snmp.SnmpClient("127.0.0.1", port=port, timeout=1.0, retries=0, version=0)
+            self.assertEqual(c.get(sensors.OID_SNR_ERD_TEMPERATURE), 24)
+            self.assertIsNone(c.get(sensors.OID_SNR_ERD_HUMIDITY))
+            self.assertEqual(c.get(sensors.OID_SNR_ERD_VOLTAGE), 505)
+            got = dict(c.walk("1.3.6.1.2.1.1"))
+            self.assertEqual(got, {snmp.OID_SYS_DESCR: b"SNR ERD-2S",
+                                   snmp.OID_SYS_NAME: b"SNR ERD-2.3"})
+            self.assertEqual(set(seen_versions), {0})
+            self.assertIn(snmp._PDU_GETNEXT, seen_pdus)
+            self.assertNotIn(snmp._PDU_GETBULK, seen_pdus)
+        finally:
+            stop.set()
+            srv.close()
+            th.join(2)
 
 
 class SensorStorageTest(unittest.TestCase):

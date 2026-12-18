@@ -81,7 +81,7 @@ class SensorConfig:
     timeout: float = 2.0
     retries: int = 1
     max_parallel: int = 4
-    snmp_version: str = "2c"
+    snmp_version: str = "1"       # 1 | 2c (SNR ERD-2S/2.3 обычно отвечает по SNMPv1)
     community: str = "public"
 
 

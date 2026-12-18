@@ -171,14 +171,15 @@ def parse_response(data: bytes) -> tuple[int, int, list[tuple[str, object]]]:
 
 
 def build_request(pdu_type: int, community: str, oids: list[str], request_id: int,
-                  non_repeaters: int = 0, max_repetitions: int = 0) -> bytes:
+                  non_repeaters: int = 0, max_repetitions: int = 0, version: int = 1) -> bytes:
+    """version: 0 — SNMPv1, 1 — SNMPv2c (значение поля version в пакете)."""
     vbs = b"".join(_tlv(0x30, encode_oid(o) + _tlv(_TAG_NULL, b"")) for o in oids)
     if pdu_type == _PDU_GET:
         pdu_value = _tlv(_TAG_INT, _enc_int(request_id)) + _tlv(_TAG_INT, b"\x00") + _tlv(_TAG_INT, b"\x00") + _tlv(0x30, vbs)
     else:
         pdu_value = (_tlv(_TAG_INT, _enc_int(request_id)) + _tlv(_TAG_INT, _enc_int(non_repeaters))
                      + _tlv(_TAG_INT, _enc_int(max_repetitions)) + _tlv(0x30, vbs))
-    return _tlv(0x30, _tlv(_TAG_INT, _enc_int(1)) + _tlv(_TAG_OCTETS, community.encode())
+    return _tlv(0x30, _tlv(_TAG_INT, _enc_int(version)) + _tlv(_TAG_OCTETS, community.encode())
                 + _tlv(pdu_type, pdu_value))
 
 
@@ -187,15 +188,16 @@ def _norm_oid(oid: str) -> str:
 
 
 class SnmpClient:
-    """SNMPv2c через UDP/161 (стандартная библиотека)."""
+    """SNMPv1/v2c через UDP/161 (стандартная библиотека)."""
 
     def __init__(self, host: str, community: str = "public", port: int = 161,
-                 timeout: float = 2.0, retries: int = 1):
+                 timeout: float = 2.0, retries: int = 1, version: int = 1):
         self.host = host
         self.community = community
         self.port = port
         self.timeout = timeout
         self.retries = max(0, retries)
+        self.version = 0 if int(version) == 0 else 1  # 0 — SNMPv1, 1 — SNMPv2c
         self._id = random.randint(1, 0x7FFFFFF0)
 
     def _next_id(self) -> int:
@@ -204,7 +206,7 @@ class SnmpClient:
 
     def _exchange(self, pdu_type: int, oids: list[str], non_rep: int = 0, max_rep: int = 0) -> list[tuple[str, object]]:
         req_id = self._next_id()
-        pkt = build_request(pdu_type, self.community, oids, req_id, non_rep, max_rep)
+        pkt = build_request(pdu_type, self.community, oids, req_id, non_rep, max_rep, version=self.version)
         last_err: Exception | None = None
         for _ in range(self.retries + 1):
             try:
@@ -220,6 +222,9 @@ class SnmpClient:
                         if rid != req_id:
                             continue
                         if err:
+                            if self.version == 0 and err == 2:
+                                # SNMPv1: noSuchName — объекта нет; для GET это None, для walk — конец таблицы
+                                return vbs
                             raise SnmpError(f"SNMP error-status={err}")
                         return vbs
             except (socket.timeout, OSError) as e:
@@ -238,11 +243,15 @@ class SnmpClient:
         out: list[tuple[str, object]] = []
         cur = base
         while len(out) < max_items:
-            try:
-                vbs = self._exchange(_PDU_GETBULK, [cur], 0, 50)
-            except SnmpError:
-                # старые агенты могут не поддерживать GETBULK — откатываемся на GETNEXT
+            if self.version == 0:
+                # SNMPv1 не поддерживает GETBULK
                 vbs = self._exchange(_PDU_GETNEXT, [cur])
+            else:
+                try:
+                    vbs = self._exchange(_PDU_GETBULK, [cur], 0, 50)
+                except SnmpError:
+                    # старые агенты могут не поддерживать GETBULK — откатываемся на GETNEXT
+                    vbs = self._exchange(_PDU_GETNEXT, [cur])
             if not vbs:
                 break
             progressed = False
@@ -405,4 +414,6 @@ def make_client(host: str, sw: dict, timeout: float = 2.0, retries: int = 1):
     version = str(sw.get("snmp_version") or "2c").lower().replace("v", "")
     if version == "3":
         return SnmpV3Client(host, sw, timeout=timeout, retries=retries)
-    return SnmpClient(host, community=str(sw.get("community") or "public"), timeout=timeout, retries=retries)
+    wire_version = 0 if version == "1" else 1
+    return SnmpClient(host, community=str(sw.get("community") or "public"), timeout=timeout,
+                      retries=retries, version=wire_version)

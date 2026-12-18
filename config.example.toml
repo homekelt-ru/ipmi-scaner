@@ -60,7 +60,7 @@ timeout = 2.0
 retries = 1
 max_parallel = 4
 # Учётные данные SNMP по умолчанию для датчиков без своего community.
-snmp_version = "2c"
+snmp_version = "1"
 community = "public"
 
 [clickhouse]

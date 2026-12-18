@@ -99,12 +99,13 @@ python3 -m ipmi_scanner -c config.toml list
 | POST | `/api/power` | `{"ip", "action": "on"\|"off"\|"hard_off"\|"reset"}` → `{"ok", "message", "power_state"}` |
 | POST | `/api/uid` | `{"ip", "action": "status"\|"on"\|"off"}` → `{"ok", "uid": true\|false\|null, "message"}` |
 
-## Датчики температуры и влажности (SNR ERD-2.3)
+## Датчики температуры и влажности (SNR ERD-2.3 / ERD-2S)
 
 В блоке **«Климат»** на странице «Обзор» выводятся показания датчиков температуры и влажности
-по SNMP: SNR ERD-2.3 (OID `1.3.6.1.4.1.40418.2.2.4.1.0` — температура,
+по SNMP: SNR ERD-2.3 / ERD-2S по MIB `SNR-ERD-2` (OID `1.3.6.1.4.1.40418.2.2.4.1.0` — температура,
 `1.3.6.1.4.1.40418.2.2.4.4.0` — влажность, `1.3.6.1.4.1.40418.2.2.4.2.0` — напряжение).
-Для каждого датчика задаются IP, название, локация и community; данные хранятся в SQLite
+Поддерживаются SNMPv1 и v2c (по умолчанию для датчиков — **v1**: ERD-2S часто отвечает только по нему).
+Для каждого датчика задаются IP, название, локация, версия SNMP и community; данные хранятся в SQLite
 (`sensors`), community не отдаётся через API. Показания опрашиваются раз в 5 минут
 (`sensors.interval_minutes`, `IPMI_SENSOR_INTERVAL_MINUTES`; 0 — только вручную) и по кнопке
 **«Опросить»**; при ошибке опроса последние показания сохраняются рядом с текстом ошибки.
@@ -112,7 +113,7 @@ python3 -m ipmi_scanner -c config.toml list
 | Метод | Путь | Описание |
 |---|---|---|
 | GET | `/api/sensors` | список датчиков с показаниями (без community) |
-| POST | `/api/sensors` | `{"ip", "name", "location", "community", "snmp_version": "2c"}` |
+| POST | `/api/sensors` | `{"ip", "name", "location", "community", "snmp_version": "1"\|"2c"}` |
 | POST | `/api/sensors/update` | `{"id", ...}`; пустое `community` оставляет прежнее значение |
 | POST | `/api/sensors/delete` | `{"id": N}` |
 | POST | `/api/sensors/poll` | `{"id": N}` или `{"all": true}` |

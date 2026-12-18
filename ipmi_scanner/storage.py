@@ -693,11 +693,9 @@ class Storage:
             return False, "Нужен IPv4-адрес датчика", None
         name = str(data.get("name") or "").strip()[:100]
         location = str(data.get("location") or "").strip()[:100]
-        version = str(data.get("snmp_version") or "2c").lower().replace("v", "")
-        if version == "1":
-            version = "2c"  # клиент SNMP всё равно шлёт v2c-запросы
-        if version not in ("2c", "3"):
-            return False, "SNMP-версия: 2c или 3", None
+        version = str(data.get("snmp_version") or "1").lower().replace("v", "")
+        if version not in ("1", "2c", "3"):
+            return False, "SNMP-версия: 1, 2c или 3", None
         if any(ch in str(data.get("community") or "") for ch in ("\n", "\r", "\x00")):
             return False, "Недопустимые символы в community", None
         return True, "", {

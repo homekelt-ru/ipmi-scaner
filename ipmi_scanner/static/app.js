@@ -926,7 +926,7 @@ function openSensor(s = null) {
   $("#sensorIp").value = s?.ip || "";
   $("#sensorName").value = s?.name || "";
   $("#sensorLoc").value = s?.location || "";
-  $("#sensorVer").value = s?.snmp_version || "2c";
+  $("#sensorVer").value = (s ?? sensorDefaults).snmp_version === "2c" ? "2c" : "1";
   $("#sensorComm").value = "";
   $("#sensorComm").placeholder = s ? "" : "public";
   $("#sensorHint").textContent = s ? "Пусто — оставить прежнее значение community." :
