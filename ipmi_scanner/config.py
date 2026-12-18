@@ -75,6 +75,17 @@ class SwitchConfig:
 
 
 @dataclass
+class SensorConfig:
+    # опрос датчиков температуры/влажности (SNR ERD-2.3 и др.): 0 — только вручную
+    interval_minutes: int = 5
+    timeout: float = 2.0
+    retries: int = 1
+    max_parallel: int = 4
+    snmp_version: str = "2c"
+    community: str = "public"
+
+
+@dataclass
 class ClickHouseConfig:
     # необязательная история счётчиков портов; пусто — только SQLite (последние значения и 30 дней истории)
     url: str = ""
@@ -91,6 +102,7 @@ class Config:
     iso: IsoConfig = field(default_factory=IsoConfig)
     tunnel: TunnelConfig = field(default_factory=TunnelConfig)
     switches: SwitchConfig = field(default_factory=SwitchConfig)
+    sensors: SensorConfig = field(default_factory=SensorConfig)
     clickhouse: ClickHouseConfig = field(default_factory=ClickHouseConfig)
     database: str = "./data/ipmi.db"
 
@@ -137,6 +149,12 @@ _ENV = {
     "IPMI_SWITCH_PRIV_PASS": ("switches", "priv_pass", str),
     "IPMI_SWITCH_UPLINK_MACS": ("switches", "uplink_macs", int),
     "IPMI_SWITCH_RESOLVE_HOSTS": ("switches", "resolve_hosts", lambda s: s.strip().lower() in ("1", "true", "yes", "on")),
+    "IPMI_SENSOR_INTERVAL_MINUTES": ("sensors", "interval_minutes", int),
+    "IPMI_SENSOR_TIMEOUT": ("sensors", "timeout", float),
+    "IPMI_SENSOR_RETRIES": ("sensors", "retries", int),
+    "IPMI_SENSOR_MAX_PARALLEL": ("sensors", "max_parallel", int),
+    "IPMI_SENSOR_SNMP_VERSION": ("sensors", "snmp_version", str),
+    "IPMI_SENSOR_COMMUNITY": ("sensors", "community", str),
     "IPMI_CLICKHOUSE_URL": ("clickhouse", "url", str),
     "IPMI_CLICKHOUSE_DATABASE": ("clickhouse", "database", str),
     "IPMI_CLICKHOUSE_TABLE": ("clickhouse", "table", str),
@@ -167,6 +185,9 @@ def load(path: str | None) -> Config:
         for k, v in raw.get("switches", {}).items():
             if hasattr(cfg.switches, k):
                 setattr(cfg.switches, k, v)
+        for k, v in raw.get("sensors", {}).items():
+            if hasattr(cfg.sensors, k):
+                setattr(cfg.sensors, k, v)
         for k, v in raw.get("clickhouse", {}).items():
             if hasattr(cfg.clickhouse, k):
                 setattr(cfg.clickhouse, k, v)

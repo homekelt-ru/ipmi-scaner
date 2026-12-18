@@ -4,6 +4,7 @@ const fmtShort = t => t ? new Date(t * 1000).toLocaleString("ru-RU", { day: "2-d
 const fmt = t => t ? new Date(t * 1000).toLocaleString("ru-RU") : "—";
 let collecting = [], defaultCreds = false, dlgIp = null;
 let energy = null, energyRequest = 0;
+let sensors = [], sensorPolling = [], sensorDefaults = {}, sensorEditor = null;
 let uidState, ctlBusy = false;
 let hosts = [], scans = [], sortKey = "ip", sortDir = 1, wasRunning = false;
 let switches = [], swPolling = [], swDefaults = {}, swArmed = null, swForm = null;
@@ -388,7 +389,10 @@ racksGrid.addEventListener("drop", e => {
 
 async function refresh() {
   const error = $("#refreshError");
-  const [st, h, sc, sw] = await Promise.all([api("/api/status"), api("/api/hosts"), api("/api/scans"), api("/api/switches")]).catch(() => []);
+  const [st, h, sc, sw, sn] = await Promise.all([
+    api("/api/status"), api("/api/hosts"), api("/api/scans"), api("/api/switches"),
+    api("/api/sensors").catch(() => null)
+  ]).catch(() => []);
   if (!Array.isArray(st?.collecting) || !Array.isArray(h) || !Array.isArray(sc) || !Array.isArray(sw?.switches)) {
     if (error.hidden) error.textContent = "Не удалось обновить панель. Данные могут быть устаревшими. Повторяем автоматически.";
     error.hidden = false;
@@ -404,8 +408,15 @@ async function refresh() {
   collecting = st.collecting || []; defaultCreds = !!st.default_creds;
   swPolling = st.polling_switches || [];
   switches = (sw && sw.switches) || []; swDefaults = (sw && sw.defaults) || {};
+  sensorPolling = st.polling_sensors || [];
+  const sensorsLoaded = Array.isArray(sn?.sensors);
+  if (sensorsLoaded) {
+    sensors = sn.sensors;
+    sensorDefaults = sn.defaults || {};
+  }
   render();
   renderOverview();
+  renderClimate(sensorsLoaded);
   renderRacks();
   renderSwitches();
   renderHistory();
@@ -420,7 +431,8 @@ async function refresh() {
   $("#status").title = [
     ["Скан сетей", st.interval_minutes, st.next_run],
     ["Опрос серверов", st.collect_interval_minutes, st.next_collect],
-    ["Опрос коммутаторов", st.switch_interval_minutes ?? swDefaults.interval_minutes, st.next_switch_poll]
+    ["Опрос коммутаторов", st.switch_interval_minutes ?? swDefaults.interval_minutes, st.next_switch_poll],
+    ["Опрос датчиков", st.sensor_interval_minutes ?? sensorDefaults.interval_minutes, st.next_sensor_poll]
   ].filter(([, minutes]) => minutes != null).map(([label, minutes, next]) =>
     `${label}: ${minutes > 0 ? `каждые ${minutes} мин` : "только вручную"}${next ? ` · ${fmt(next)}` : ""}`
   ).join("\n");
@@ -858,6 +870,123 @@ $("#exportBtn").onclick = async () => {
   try { await navigator.clipboard.writeText(csv); toast("CSV скопирован в буфер обмена."); }
   catch { toast("Не удалось скопировать: используйте GET /api/hosts", true); }
 };
+// --- климат ---
+const sensorName = s => s.name || s.sys_name || s.ip;
+const sensorNumber = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2 });
+const reading = (value, unit) => Number.isFinite(value) ? `${sensorNumber.format(value)} ${unit}` : "—";
+function sensorCard(s) {
+  const busy = sensorPolling.includes(s.id);
+  const name = sensorName(s);
+  const details = [s.location, name !== s.ip && s.ip, s.model,
+    Number.isFinite(s.voltage) && reading(s.voltage, "В")].filter(Boolean).join(" · ");
+  const last = s.last_seen
+    ? `${s.last_error ? "Последние успешные показания" : "Обновлено"}: ${fmtShort(s.last_seen)}`
+    : s.last_error ? "Нет успешных опросов" : "Не опрашивался";
+  return `<article class="climate-card">
+    <header><h4>${esc(name)}</h4><div class="muted">${esc(details)}</div></header>
+    <dl class="energy-grid">
+      <div><dt>Температура</dt><dd>${reading(s.temperature, "°C")}</dd></div>
+      <div><dt>Влажность</dt><dd>${reading(s.humidity, "%")}</dd></div>
+    </dl>
+    ${s.last_error ? `<div class="bad climate-error" title="${esc(s.last_error)}">Ошибка: ${esc(s.last_error)}</div>` : ""}
+    <footer>
+      <div class="muted">${busy ? '<span class="spin"></span>Опрос… · ' : ""}${last}</div>
+      <div class="row" data-sensor="${s.id}">
+        <button class="ghost sm" data-action="poll" aria-label="Опросить датчик ${esc(name)}" ${busy ? "disabled" : ""}>Опросить</button>
+        <button class="ghost sm" data-action="edit" aria-label="Изменить датчик ${esc(name)}">Изменить</button>
+        <button class="del" data-action="delete" aria-label="Удалить датчик ${esc(name)}" title="Удалить датчик">✕</button>
+      </div>
+    </footer>
+  </article>`;
+}
+function renderClimate(loaded) {
+  const minutes = sensorDefaults.interval_minutes;
+  $("#sensorSchedule").textContent = minutes == null ? "" :
+    minutes > 0 ? ` · автоопрос каждые ${minutes} мин` : " · опрос только вручную";
+  $("#sensorPollAll").disabled = !sensors.length || sensorPolling.length > 0;
+  const msg = $("#climateMsg");
+  const note = !loaded ? "Не удалось обновить данные датчиков. Повторяем автоматически." :
+    sensors.length ? "" : "Датчиков пока нет. Добавьте датчик температуры и влажности (например, SNR ERD-2.3), чтобы видеть показания здесь.";
+  if (msg.textContent !== note) msg.textContent = note;
+  const cards = $("#climateCards");
+  const active = document.activeElement;
+  const id = active?.closest("[data-sensor]")?.dataset.sensor;
+  setHtml(cards, sensors.map(sensorCard).join(""));
+  if (id && !active.isConnected) {
+    const target = cards.querySelector(`[data-sensor="${id}"] [data-action="${active.dataset.action}"]:enabled`);
+    (target || $("#sensorAddBtn")).focus({ preventScroll: true });
+  }
+}
+function openSensor(s = null) {
+  sensorEditor = { id: s?.id };
+  $("#sensorTitle").textContent = s ? "Изменить датчик" : "Добавить датчик";
+  $("#sensorSave").textContent = s ? "Сохранить" : "Добавить";
+  $("#sensorSave").disabled = false;
+  $("#sensorMsg").textContent = "";
+  $("#sensorIp").value = s?.ip || "";
+  $("#sensorName").value = s?.name || "";
+  $("#sensorLoc").value = s?.location || "";
+  $("#sensorVer").value = s?.snmp_version || "2c";
+  $("#sensorComm").value = "";
+  $("#sensorComm").placeholder = s ? "" : "public";
+  $("#sensorHint").textContent = s ? "Пусто — оставить прежнее значение community." :
+    "Пусто — используется значение по умолчанию из конфига.";
+  $("#sensorDlg").showModal();
+  $("#sensorIp").focus();
+}
+$("#sensorAddBtn").onclick = () => openSensor();
+$("#sensorClose").onclick = $("#sensorCancel").onclick = () => $("#sensorDlg").close();
+$("#sensorDlg").addEventListener("close", () => { $("#sensorComm").value = ""; });
+const sensorPost = (action, body) => api("/api/sensors" + action, body)
+  .catch(() => ({ ok: false, message: "Нет связи с сервером." }));
+async function pollSensors(body) {
+  const r = await sensorPost("/poll", body);
+  if (!r.ok) toast(r.message || "Не удалось запустить опрос.", true);
+  await refresh();
+}
+$("#sensorPollAll").onclick = () => pollSensors({ all: true });
+$("#sensorForm").onsubmit = async e => {
+  e.preventDefault();
+  const editor = sensorEditor;
+  const editing = editor.id != null;
+  const body = {
+    ip: $("#sensorIp").value.trim(), name: $("#sensorName").value.trim(), location: $("#sensorLoc").value.trim(),
+    snmp_version: $("#sensorVer").value, community: $("#sensorComm").value.trim()
+  };
+  if (editing) body.id = editor.id;
+  $("#sensorSave").disabled = true;
+  $("#sensorMsg").textContent = "";
+  const r = await sensorPost(editing ? "/update" : "", body);
+  const current = editor === sensorEditor && $("#sensorDlg").open;
+  if (!r.ok) {
+    const error = r.message || "Не удалось сохранить датчик.";
+    if (current) {
+      $("#sensorMsg").textContent = error;
+      $("#sensorSave").disabled = false;
+    } else toast(error, true);
+    return;
+  }
+  if (current) $("#sensorDlg").close();
+  toast(r.message || "Датчик сохранён.");
+  await refresh();
+  const id = editor.id ?? r.id;
+  if (id != null) await pollSensors({ id });
+};
+$("#climateCards").addEventListener("click", async e => {
+  const button = e.target.closest("button[data-action]");
+  if (!button) return;
+  const id = +button.closest("[data-sensor]").dataset.sensor;
+  const sensor = sensors.find(s => s.id === id);
+  if (!sensor) return;
+  const action = button.dataset.action;
+  if (action === "edit") return openSensor(sensor);
+  if (action === "poll") return pollSensors({ id });
+  if (action !== "delete" || !await askConfirm(`Удалить датчик «${sensorName(sensor)}»?`, "Удалить")) return;
+  const r = await sensorPost("/delete", { id });
+  toast(r.message || (r.ok ? "Датчик удалён." : "Не удалось удалить датчик."), !r.ok);
+  await refresh();
+});
+
 // --- коммутаторы ---
 const fmtBytes = n => { n = +n || 0; const u = ["Б", "КБ", "МБ", "ГБ", "ТБ"]; let i = 0; while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; } return n.toFixed(i ? 1 : 0) + " " + u[i]; };
 const swLocation = s => (s.location || "").trim();

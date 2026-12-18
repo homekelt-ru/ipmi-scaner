@@ -148,6 +148,23 @@ CREATE TABLE IF NOT EXISTS switches (
     last_error     TEXT,
     created        REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS sensors (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    ip             TEXT NOT NULL UNIQUE,
+    name           TEXT NOT NULL DEFAULT '',
+    location       TEXT NOT NULL DEFAULT '',
+    community      TEXT NOT NULL DEFAULT '',
+    snmp_version   TEXT NOT NULL DEFAULT '2c',
+    enabled        INTEGER NOT NULL DEFAULT 1,
+    model          TEXT NOT NULL DEFAULT '',
+    sys_name       TEXT NOT NULL DEFAULT '',
+    temperature    REAL,
+    humidity       REAL,
+    voltage        REAL,
+    last_seen      REAL,
+    last_error     TEXT,
+    created        REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS switch_ports (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     switch_id   INTEGER NOT NULL,
@@ -663,6 +680,118 @@ class Storage:
     def set_switch_error(self, switch_id: int, error: str) -> None:
         with self._lock:
             self.db.execute("UPDATE switches SET last_error=? WHERE id=?", (error[:500], switch_id))
+            self.db.commit()
+
+    # --- датчики температуры и влажности ---
+
+    @staticmethod
+    def _clean_sensor(data: dict) -> tuple[bool, str, dict | None]:
+        ip = str(data.get("ip") or "").strip()
+        try:
+            ip = str(ipaddress.IPv4Address(ip))
+        except ValueError:
+            return False, "Нужен IPv4-адрес датчика", None
+        name = str(data.get("name") or "").strip()[:100]
+        location = str(data.get("location") or "").strip()[:100]
+        version = str(data.get("snmp_version") or "2c").lower().replace("v", "")
+        if version == "1":
+            version = "2c"  # клиент SNMP всё равно шлёт v2c-запросы
+        if version not in ("2c", "3"):
+            return False, "SNMP-версия: 2c или 3", None
+        if any(ch in str(data.get("community") or "") for ch in ("\n", "\r", "\x00")):
+            return False, "Недопустимые символы в community", None
+        return True, "", {
+            "ip": ip,
+            "name": name,
+            "location": location,
+            "community": str(data.get("community") or "")[:128],
+            "snmp_version": version,
+        }
+
+    def add_sensor(self, data: dict) -> tuple[bool, str, int | None]:
+        ok, err, clean = self._clean_sensor(data)
+        if not ok or clean is None:
+            return False, err, None
+        with self._lock:
+            if self.db.execute("SELECT 1 FROM sensors WHERE ip=?", (clean["ip"],)).fetchone():
+                return False, "Датчик с таким IP уже добавлен", None
+            cur = self.db.execute(
+                """INSERT INTO sensors (ip, name, location, community, snmp_version, created)
+                   VALUES (?, ?, ?, ?, ?, ?)""",
+                (clean["ip"], clean["name"], clean["location"], clean["community"],
+                 clean["snmp_version"], time.time()),
+            )
+            self.db.commit()
+            return True, "Датчик добавлен", cur.lastrowid
+
+    def update_sensor(self, sensor_id: int, data: dict) -> tuple[bool, str]:
+        """Обновляет датчик. Пустое community оставляет прежнее значение."""
+        with self._lock:
+            row = self.db.execute("SELECT * FROM sensors WHERE id=?", (sensor_id,)).fetchone()
+        if not row:
+            return False, "Датчик не найден"
+        cur = dict(row)
+        merged = {k: cur.get(k) or "" for k in ("ip", "name", "location", "snmp_version", "community")}
+        for key in ("ip", "name", "location", "snmp_version"):
+            if key in data and data[key] is not None:
+                merged[key] = data[key]
+        if data.get("community") is not None and str(data["community"]) != "":
+            merged["community"] = data["community"]
+        ok, err, clean = self._clean_sensor(merged)
+        if not ok or clean is None:
+            return False, err
+        with self._lock:
+            if self.db.execute("SELECT 1 FROM sensors WHERE ip=? AND id!=?", (clean["ip"], sensor_id)).fetchone():
+                return False, "Датчик с таким IP уже добавлен"
+            self.db.execute(
+                """UPDATE sensors SET ip=?, name=?, location=?, community=?, snmp_version=?
+                   WHERE id=?""",
+                (clean["ip"], clean["name"], clean["location"], clean["community"],
+                 clean["snmp_version"], sensor_id),
+            )
+            self.db.commit()
+        return True, "Датчик сохранён"
+
+    def delete_sensor(self, sensor_id: int) -> bool:
+        with self._lock:
+            cur = self.db.execute("DELETE FROM sensors WHERE id=?", (sensor_id,))
+            self.db.commit()
+            return cur.rowcount > 0
+
+    def get_sensor(self, sensor_id: int, secrets: bool = True) -> dict | None:
+        with self._lock:
+            r = self.db.execute("SELECT * FROM sensors WHERE id=?", (sensor_id,)).fetchone()
+        if not r:
+            return None
+        d = dict(r)
+        if not secrets:
+            d.pop("community", None)
+        return d
+
+    def sensors(self) -> list[dict]:
+        with self._lock:
+            rows = self.db.execute(
+                """SELECT id, ip, name, location, snmp_version, enabled, model, sys_name,
+                          temperature, humidity, voltage, last_seen, last_error, created
+                   FROM sensors ORDER BY id"""
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def save_sensor_poll(self, sensor_id: int, data: dict) -> None:
+        now = time.time()
+        with self._lock:
+            self.db.execute(
+                """UPDATE sensors SET model=?, sys_name=?, temperature=?, humidity=?, voltage=?,
+                          last_seen=?, last_error=NULL WHERE id=?""",
+                (data.get("model", ""), data.get("sys_name", ""),
+                 data.get("temperature"), data.get("humidity"), data.get("voltage"),
+                 now, sensor_id),
+            )
+            self.db.commit()
+
+    def set_sensor_error(self, sensor_id: int, error: str) -> None:
+        with self._lock:
+            self.db.execute("UPDATE sensors SET last_error=? WHERE id=?", (error[:500], sensor_id))
             self.db.commit()
 
     def switch_ports(self, switch_id: int) -> list[dict]:

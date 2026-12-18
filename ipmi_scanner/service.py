@@ -10,7 +10,7 @@ import urllib.parse
 
 from concurrent.futures import ThreadPoolExecutor
 
-from . import autoinstall, bmc, metrics, scanner, smbserver, switches
+from . import autoinstall, bmc, metrics, scanner, sensors, smbserver, switches
 from .tunnel import TunnelManager
 from .config import Config
 from .storage import Storage, norm_mac
@@ -92,8 +92,10 @@ class ScanService:
         self._collecting: set[str] = set()
         self._installing: set[str] = set()
         self._polling_switches: set[int] = set()
+        self._polling_sensors: set[int] = set()
         self._resolving: set[str] = set()
         self._next_switch_poll: float | None = None
+        self._next_sensor_poll: float | None = None
         self._next_collect: float | None = None
         self._next_host_resolve: float | None = None
         self.ch_metrics = (metrics.ClickHouseMetrics(cfg.clickhouse.url, cfg.clickhouse.database,
@@ -118,12 +120,21 @@ class ScanService:
             return sorted(self._resolving)
 
     @property
+    def polling_sensors(self) -> list[int]:
+        with self._clock:
+            return sorted(self._polling_sensors)
+
+    @property
     def next_collect(self) -> float | None:
         return self._next_collect
 
     @property
     def next_switch_poll(self) -> float | None:
         return self._next_switch_poll
+
+    @property
+    def next_sensor_poll(self) -> float | None:
+        return self._next_sensor_poll
 
     def has_default_creds(self) -> bool:
         return bool(self.cfg.bmc.username and self.cfg.bmc.password)
@@ -332,6 +343,66 @@ class ScanService:
         finally:
             with self._clock:
                 self._polling_switches.discard(switch_id)
+
+    # --- датчики температуры и влажности ---
+
+    def _sensor_conn(self, sensor: dict) -> dict:
+        c = self.cfg.sensors
+        return {
+            **sensor,
+            "community": sensor.get("community") or c.community,
+            "snmp_version": sensor.get("snmp_version") or c.snmp_version,
+        }
+
+    def poll_sensors_async(self, ids: list[int] | None = None) -> tuple[bool, str]:
+        rows = self.storage.sensors()
+        if ids is None:
+            ids = [s["id"] for s in rows if s["enabled"]]
+        known = {s["id"] for s in rows}
+        ids = [int(i) for i in ids if int(i) in known]
+        if not ids:
+            return False, "Нет датчиков для опроса" if not rows else "Не выбраны датчики"
+        with self._clock:
+            ids = [i for i in ids if i not in self._polling_sensors]
+            if not ids:
+                return False, "Опрос датчиков уже выполняется"
+            self._polling_sensors.update(ids)
+        threading.Thread(target=self._poll_many_sensors, args=(ids,), daemon=True).start()
+        return True, f"Опрос датчиков: {len(ids)}"
+
+    def _poll_many_sensors(self, ids: list[int]) -> None:
+        workers = max(1, min(self.cfg.sensors.max_parallel, len(ids)))
+        with ThreadPoolExecutor(max_workers=workers) as ex:
+            list(ex.map(self._poll_one_sensor, ids))
+
+    def _poll_one_sensor(self, sensor_id: int) -> None:
+        try:
+            sensor = self.storage.get_sensor(sensor_id, secrets=True)
+            if not sensor:
+                return
+            conn = self._sensor_conn(sensor)
+            log.info("Опрос датчика %s (%s)", sensor["ip"], sensor.get("name") or sensor.get("location") or "")
+            data = sensors.poll(conn, timeout=self.cfg.sensors.timeout, retries=self.cfg.sensors.retries)
+            self.storage.save_sensor_poll(sensor_id, data)
+        except Exception as e:
+            log.warning("Датчик %s: ошибка опроса: %s", sensor_id, e)
+            self.storage.set_sensor_error(sensor_id, str(e) or type(e).__name__)
+        finally:
+            with self._clock:
+                self._polling_sensors.discard(sensor_id)
+
+    def sensors_loop(self) -> None:
+        interval = self.cfg.sensors.interval_minutes * 60
+        if interval <= 0:
+            log.info("Плановый опрос датчиков выключен")
+            return
+        self._next_sensor_poll = time.time() + 5
+        while not self._stop.is_set():
+            if self._next_sensor_poll and time.time() >= self._next_sensor_poll:
+                ok, msg = self.poll_sensors_async()
+                log.info("Плановый опрос датчиков: %s", msg)
+                self._next_sensor_poll = time.time() + interval
+            self._stop.wait(5)
 
     # --- MAC хостов (ARP / Redfish) ---
 

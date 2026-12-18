@@ -242,6 +242,24 @@ input[type=checkbox] { accent-color: var(--accent); }
 }
 
 /* --- обзор --- */
+#climateCards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, calc(var(--body) * 23)), 1fr));
+  gap: var(--gap);
+}
+.climate-card {
+  display: flex; flex-direction: column; gap: var(--gap-sm);
+  min-width: 0; padding: var(--gap); overflow-wrap: anywhere;
+  background: var(--panel-2); border: thin solid var(--line); border-radius: var(--radius);
+  font-size: var(--small);
+}
+.climate-card h4 { margin: 0; font-size: var(--body); }
+.climate-card .energy-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--gap-xs); }
+.climate-card dd { font-size: var(--title); line-height: 1.25; }
+.climate-card footer { margin-top: auto; }
+.climate-card .row { margin-top: var(--gap-sm); gap: var(--gap-xs); }
+.climate-card .del { margin-left: auto; }
+.climate-error { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .overview-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; margin-bottom: 16px; }
 .overview-grid > .panel { margin-bottom: 0; }
 .ov-list { display: flex; flex-direction: column; gap: 4px; }
@@ -502,15 +520,15 @@ details.extra summary { cursor: pointer; color: var(--muted); font-size: 12.5px;
 .netdetails .chip { margin: 0; }
 .net-empty { color: var(--muted); font-size: 12.5px; }
 
-/* --- диалог добавления коммутатора --- */
-#swAddDlg { width: min(640px, 96vw); padding-bottom: 16px; }
-#swAddDlg > fieldset { margin: 14px 20px; }
+/* --- диалоги коммутатора и датчика --- */
+#swAddDlg, #sensorDlg { width: min(640px, 96vw); padding-bottom: 16px; }
+.device-form > fieldset { margin: 14px 20px; }
 @media (min-width: 561px) {
-  #swAddDlg > fieldset:first-of-type .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .device-form > fieldset:first-of-type .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
-#swAddDlg > .dlg-actions, #swAddDlg > #swAddMsg { margin-left: 20px; margin-right: 20px; }
-#swAddDlg > .dlg-actions { margin-top: 14px; margin-bottom: 0; }
-#swAddDlg > #swAddMsg { margin-bottom: 0; }
+.device-form > .dlg-actions, .device-form > .inline-msg { margin-left: 20px; margin-right: 20px; }
+.device-form > .dlg-actions { margin-top: 14px; margin-bottom: 0; }
+.device-form > .inline-msg { margin-bottom: 0; }
 
 /* --- окно коммутатора --- */
 #swDlg { width: min(1120px, 96vw); padding: 0; overflow: hidden; }
@@ -750,8 +768,8 @@ fieldset legend, .section-label, .kpi .l { font-size: var(--small); letter-spaci
   .ctl-sep { display: none; }
   .tabpane { padding: 14px; }
   .dlg-sticky .tabs { padding: 0 8px; }
-  #swAddDlg > fieldset { margin: 12px 14px; }
-  #swAddDlg > .dlg-actions, #swAddDlg > #swAddMsg { margin-left: 14px; margin-right: 14px; }
+  .device-form > fieldset { margin: 12px 14px; }
+  .device-form > .dlg-actions, .device-form > .inline-msg { margin-left: 14px; margin-right: 14px; }
   .sw-head { padding: 12px 14px; }
   .sw-list th, .sw-list td { padding: 9px 12px; }
   .rack-grid { grid-template-columns: 1fr; }
