@@ -216,6 +216,8 @@ def make_handler(cfg: Config, storage: Storage, service: ScanService):
             self._json({"ok": True, "file": {"name": name, "size": length}})
 
         def _creds(self, body: dict) -> None:
+            if not self._require_admin():
+                return
             ip = str(body.get("ip", ""))
             if not self._host_access(ip):
                 return
@@ -591,6 +593,7 @@ def make_handler(cfg: Config, storage: Storage, service: ScanService):
                 if allowed is not None:
                     for h in hosts:
                         h.pop("links", None)
+                        h.pop("bmc_user", None)
                     hosts = [h for h in hosts if h["ip"] in allowed]
                 self._json(hosts)
             elif path == "/api/scans":

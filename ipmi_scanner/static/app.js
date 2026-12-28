@@ -714,10 +714,11 @@ $("#conOpen").onclick = async () => {
 function openDlg(ip) {
   const h = hosts.find(x => x.ip === ip); if (!h) return;
   dlgIp = ip;
-  $("#dlgUser").value = h.bmc_user || "";
+  $("#dlgUser").value = me.admin ? (h.bmc_user || "") : "";
   $("#dlgPass").value = "";
   $("#dlgPass").placeholder = h.has_creds ? "сохранён — оставьте пустым" : (defaultCreds ? "пусто — стандартный" : "пароль");
   $("#dlgMsg").textContent = "";
+  $("#dlgCollectMsg").textContent = "";
   $("#ctlMsg").textContent = ""; uidState = undefined; ctlBusy = false;
   $("#dlgName").value = h.name || ""; $("#dlgNote").value = h.note || ""; $("#dlgRack").value = h.rack || "";
   $("#metaStatus").textContent = "";
@@ -730,6 +731,7 @@ function openDlg(ip) {
   loadUid(ip);
 }
 async function saveCreds() {
+  if (!me.admin) return true;
   const user = $("#dlgUser").value.trim();
   if (!user) return true;
   const r = await api("/api/creds", { ip: dlgIp, username: user, password: $("#dlgPass").value });
@@ -886,6 +888,16 @@ $("#dlgGo").onclick = async () => {
   if (dlgIp) loadUid(dlgIp);
 };
 $("#dlgForget").onclick = async () => { await api("/api/creds", { ip: dlgIp, clear: true }); $("#dlgUser").value = ""; $("#dlgMsg").textContent = "Логин удалён"; refresh(); };
+$("#dlgCollect").onclick = async () => {
+  const ip = dlgIp;
+  if (!ip) return;
+  const msg = $("#dlgCollectMsg");
+  msg.textContent = "Собираю данные…";
+  const r = await api("/api/collect", { ip });
+  if (dlgIp !== ip) return;
+  msg.textContent = r.message || r.error || (r.ok ? "Сбор запущен" : "");
+  if (r.ok) { refresh(); setTimeout(() => { if (dlgIp === ip) refresh(); }, 2500); }
+};
 $("#pwrOn").onclick = () => powerCall("on");
 $("#pwrReset").onclick = () => powerCall("reset");
 $("#pwrOff").onclick = () => powerCall("off");
@@ -1397,6 +1409,12 @@ document.querySelectorAll(".inline-msg, .panel-msg, .sw-msg, #ctlMsg, #aiMsg").f
 document.querySelectorAll(".table-wrap").forEach(el => el.tabIndex = 0);
 function applyRoleUi() {
   document.querySelectorAll(".admin-only").forEach(el => { el.hidden = !me.admin; });
+  document.querySelectorAll(".user-only").forEach(el => { el.hidden = !!me.admin; });
+  if (!me.admin) {
+    const u = $("#dlgUser"), p = $("#dlgPass");
+    if (u) u.value = "";
+    if (p) p.value = "";
+  }
 }
 
 async function loadMe() {

@@ -405,7 +405,7 @@
   </div>
 
   <div id="tabAccess" class="tabpane" hidden>
-    <fieldset><legend>Доступ к BMC</legend>
+    <fieldset class="admin-only" hidden><legend>Доступ к BMC</legend>
       <div class="grid">
         <label class="f"><span>Логин BMC</span><input id="dlgUser" type="text" autocomplete="off" spellcheck="false"></label>
         <label class="f"><span>Пароль BMC</span><input id="dlgPass" type="password" placeholder="пароль" autocomplete="new-password"></label>
@@ -415,6 +415,13 @@
         <button class="ghost" id="dlgForget">Забыть логин</button>
       </div>
       <div id="dlgMsg" class="muted inline-msg"></div>
+    </fieldset>
+    <fieldset class="user-only" hidden><legend>Данные сервера</legend>
+      <div class="field-note">Собрать данные BMC с сохранёнными администратором учётными данными (логин и пароль BMC изменяет только администратор).</div>
+      <div class="dlg-actions">
+        <button id="dlgCollect">Собрать данные</button>
+      </div>
+      <div id="dlgCollectMsg" class="muted inline-msg"></div>
     </fieldset>
     <fieldset><legend>Веб-интерфейс и консоль BMC</legend>
       <div class="field-note">Открывает веб-интерфейс BMC (iLO, iDRAC, …) через этот сервер — доступ к сети BMC с вашего компьютера не нужен. Дальше войдите в BMC и запустите HTML5-консоль.</div>

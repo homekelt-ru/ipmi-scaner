@@ -7,6 +7,7 @@ import tempfile
 import threading
 import time
 import unittest
+from pathlib import Path
 from unittest import mock
 from http.server import ThreadingHTTPServer
 
@@ -152,6 +153,21 @@ class UserApiTest(unittest.TestCase):
         self.assertEqual([h["ip"] for h in self.user("GET", "/api/hosts")[1]], ["10.0.0.1"])
         self.assertEqual(self.user("GET", "/api/users")[0], 403)
         self.assertEqual(self.admin("GET", "/api/users")[1]["users"][0]["servers"], ["10.0.0.1"])
+        # логин BMC не виден обычному пользователю
+        self.st.set_creds("10.0.0.1", "BMCUSER", "bmcpass")
+        uh = self.user("GET", "/api/hosts")[1][0]
+        self.assertNotIn("bmc_user", uh)
+        self.assertTrue(uh["has_creds"])
+        ah = [h for h in self.admin("GET", "/api/hosts")[1] if h["ip"] == "10.0.0.1"][0]
+        self.assertEqual(ah["bmc_user"], "BMCUSER")
+        # менять/очищать доступ к BMC пользователь не может
+        for body in ({"ip": "10.0.0.1", "username": "hack", "password": "hackpass"},
+                     {"ip": "10.0.0.1", "clear": True}):
+            self.assertEqual(self.user("POST", "/api/creds", body)[0], 403)
+        self.assertEqual(self.st.get_creds("10.0.0.1"), ("BMCUSER", "bmcpass"))
+        idx = Path(__file__).resolve().parent.parent / "ipmi_scanner" / "static" / "index.html"
+        self.assertIn('<fieldset class="admin-only" hidden><legend>Доступ к BMC</legend>',
+                      idx.read_text(encoding="utf-8"))
         self.assertEqual(self.user("POST", "/api/users", {"username": "x", "password": "12345678"})[0], 403)
         self.assertEqual(self.admin("POST", "/api/users", {
             "username": self.ADMIN, "password": "12345678"})[0], 400)
