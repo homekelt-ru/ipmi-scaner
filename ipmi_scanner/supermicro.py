@@ -8,20 +8,62 @@ Redfish на таких платах либо отсутствует, либо �
 """
 from __future__ import annotations
 
+import base64
+import json
 import re
 import ssl
 import urllib.error
 import urllib.parse
 import urllib.request
+from dataclasses import dataclass
 
 SCHEME = "https"
 
-_CTX = ssl.create_default_context()
-_CTX.check_hostname = False
-_CTX.verify_mode = ssl.CERT_NONE
+def _tls_context() -> ssl.SSLContext:
+    ctx = ssl.create_default_context()
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    # Старые ATEN BMC нередко умеют только TLS 1.0/1.1 и слабые шифры.
+    try:
+        ctx.set_ciphers("DEFAULT:@SECLEVEL=0")
+    except ssl.SSLError:
+        pass
+    try:
+        ctx.minimum_version = ssl.TLSVersion.TLSv1
+    except (AttributeError, ValueError):
+        pass
+    return ctx
+
+
+_CTX = _tls_context()
+
+
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Не передаёт секретные заголовки и запросы на другой узел/схему."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        old = urllib.parse.urlsplit(req.full_url)
+        new = urllib.parse.urlsplit(newurl)
+        def origin(u):
+            port = u.port or (443 if u.scheme.lower() == "https" else 80 if u.scheme.lower() == "http" else None)
+            return u.scheme.lower(), (u.hostname or "").lower(), port
+        if origin(old) != origin(new):
+            raise urllib.error.HTTPError(req.full_url, code, "redirect to another host refused", headers, fp)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_OPENER = urllib.request.build_opener(_SafeRedirectHandler(), urllib.request.HTTPSHandler(context=_CTX))
 
 _HAPI_RE = re.compile(r"HAPI_STATUS\s*:\s*(\d+)", re.I)
 _COOKIE_RE = re.compile(r"'SESSION_COOKIE'\s*:\s*'([^']+)'", re.I)
+_HTML5_PATH = "/cgi/url_redirect.cgi?url_name=man_ikvm_html5_bootstrap"
+_NOVNC_RFB_PATH = "/novnc/include/rfb.js"
+_REDFISH_SESSIONS = "/redfish/v1/SessionService/Sessions"
+_REDFISH_IKVM_PATHS = ("/redfish/v1/Managers/1/Oem/Supermicro/IKVM",
+                       "/redfish/v1/Managers/1/IKVM")
+_ENTRY_VALUE_RE = re.compile(r"""id=["']entry_value["']\s+value=["']([^"']{1,24})["']""", re.I)
+_BASE64_FORM_RE = re.compile(r"pwd\.value\s*=\s*btoa\s*\(")
+_CHECK_RE = re.compile(r"""name=["']?check["']?[^>]*value=["']?([0-9A-Za-z]{1,8})""")
 
 
 class Unsupported(Exception):
@@ -36,11 +78,17 @@ class LegacyError(Exception):
     """Вебо-API ответил ошибкой."""
 
 
-def _request(host: str, path: str, data: dict[str, str] | None = None, *,
-             cookie: str | None = None, referer: str | None = None, timeout: float = 20.0,
-             method: str | None = None, scheme: str | None = None) -> tuple[int, list[str], str]:
+def _request_full(host: str, path: str, data: dict[str, str] | None = None, *,
+                  cookie: str | None = None, referer: str | None = None, timeout: float = 20.0,
+                  method: str | None = None, scheme: str | None = None,
+                  headers: dict[str, str] | None = None,
+                  json_body: dict | None = None) -> tuple[int, object, list[str], str]:
     body = None
-    if data is not None:
+    ctype = ""
+    if json_body is not None:
+        body = json.dumps(json_body).encode()
+        ctype = "application/json"
+    elif data is not None:
         body = urllib.parse.urlencode(data).encode()
     sch = scheme or SCHEME
     url = f"{sch}://{host}{path}"
@@ -58,23 +106,62 @@ def _request(host: str, path: str, data: dict[str, str] | None = None, *,
     req.add_header("Origin", f"{sch}://{host}")
     req.add_header("Referer", referer or f"{sch}://{host}/")
     if body is not None:
-        charset = "; charset=UTF-8" if path == "/cgi/op.cgi" else ""
-        req.add_header("Content-Type", "application/x-www-form-urlencoded" + charset)
+        if ctype:
+            req.add_header("Content-Type", ctype)
+        else:
+            charset = "; charset=UTF-8" if path == "/cgi/op.cgi" else ""
+            req.add_header("Content-Type", "application/x-www-form-urlencoded" + charset)
     if cookie:
         req.add_header("Cookie", cookie)
+    for k, v in (headers or {}).items():
+        req.add_header(k, v)
     try:
-        with urllib.request.urlopen(req, timeout=timeout, context=_CTX) as r:
+        with _OPENER.open(req, timeout=timeout) as r:
             raw = r.read(1024 * 1024)
             code = r.status
-            headers = r.headers
+            resp_headers = r.headers
     except urllib.error.HTTPError as e:
         raw = e.read(256 * 1024)
         code = e.code
-        headers = e.headers
+        resp_headers = e.headers
     except Exception as e:
-        raise LegacyError(str(e) or type(e).__name__) from None
-    cookies = (headers.get_all("Set-Cookie") or []) if headers is not None else []
-    return code, cookies, raw.decode("utf-8", "ignore")
+        reason = getattr(e, "reason", e)
+        msg = str(reason) or type(e).__name__
+        msg = re.sub(r"https?://\S+", "<url>", msg)
+        raise LegacyError(msg) from None
+    cookies = (resp_headers.get_all("Set-Cookie") or []) if resp_headers is not None else []
+    return code, resp_headers, cookies, raw.decode("utf-8", "ignore")
+
+
+def _request(host: str, path: str, data: dict[str, str] | None = None, *,
+             cookie: str | None = None, referer: str | None = None, timeout: float = 20.0,
+             method: str | None = None, scheme: str | None = None,
+             headers: dict[str, str] | None = None,
+             json_body: dict | None = None) -> tuple[int, list[str], str]:
+    code, _, cookies, body = _request_full(host, path, data, cookie=cookie, referer=referer,
+                                            timeout=timeout, method=method, scheme=scheme,
+                                            headers=headers, json_body=json_body)
+    return code, cookies, body
+
+
+def _header(headers, name: str) -> str:
+    try:
+        return (headers.get(name) or "").strip()
+    except Exception:
+        return ""
+
+
+@dataclass
+class ConsoleLaunch:
+    """Параметры сессии HTML5-консоли Supermicro (без вывода секретов в лог)."""
+    token: str
+    cookie: str
+    scheme: str
+    client_type: bool = False
+    variant: str = "cgi"          # cgi | redfish
+    sid: str = ""
+    redfish_session: str = ""
+    redfish_token: str = ""
 
 
 def _hapi(body: str) -> int | None:
@@ -304,3 +391,250 @@ def probe(host: str, user: str, password: str, timeout: float = 20.0) -> bool:
     else:
         _cgi_logout(host, token, timeout, scheme=scheme)
     return True
+
+
+# ---------------------------------------------------------------- HTML5-консоль (Supermicro)
+
+def _sid_from_cookies(cookies: list[str]) -> str:
+    for c in cookies:
+        m = re.search(r"(?:^|;\s*)SID=([^;,\s]+)", c)
+        if m and m.group(1):
+            return m.group(1)
+    return ""
+
+
+def _html5_cookie(sid: str) -> str:
+    return f"SID={sid}; langSetFlag=0; language=English"
+
+
+def _console_cgi_login(host: str, user: str, password: str, timeout: float, scheme: str) -> str:
+    form = {"name": user, "pwd": password}
+    try:
+        code, _, _, page = _request_full(host, "/", timeout=min(timeout, 8), scheme=scheme)
+    except LegacyError:
+        code, page = 0, ""
+    if code == 200 and _BASE64_FORM_RE.search(page):
+        check = _CHECK_RE.search(page)
+        form = {
+            "name": base64.b64encode(user.encode()).decode(),
+            "pwd": base64.b64encode(password.encode()).decode(),
+            "check": check.group(1) if check else "00",
+        }
+    code, _, cookies, body = _request_full(host, "/cgi/login.cgi", form, timeout=timeout, scheme=scheme,
+                                           cookie="langSetFlag=0; language=English",
+                                           referer=f"{scheme}://{host}/")
+    if code in (400, 404, 405):
+        raise Unsupported(f"cgi /cgi/login.cgi: HTTP {code}")
+    sid = _sid_from_cookies(cookies)
+    if code != 200 or not sid or "login_alert" in body:
+        if code in (200, 401, 403):
+            raise AuthFailed()
+        raise Unsupported(f"cgi /cgi/login.cgi: HTTP {code}")
+    return sid
+
+
+def _entry_value(page: str) -> str | None:
+    m = _ENTRY_VALUE_RE.search(page)
+    if not m:
+        tag = re.search(r"<input\b[^>]*\bid=[\"']entry_value[\"'][^>]*>", page, re.I)
+        if tag:
+            m = re.search(r"\bvalue=[\"']([^\"']{1,24})[\"']", tag.group(0), re.I)
+    if not m:
+        return None
+    token = m.group(1)
+    if not token or len(token) > 24 or not token.isascii() or not token.isprintable() or any(c.isspace() for c in token):
+        return None
+    return token
+
+
+def _novnc_client_type(host: str, timeout: float, scheme: str, *,
+                       cookie: str | None = None, headers: dict[str, str] | None = None) -> bool:
+    try:
+        code, _, body = _request(host, _NOVNC_RFB_PATH, timeout=min(timeout, 8), scheme=scheme,
+                                 cookie=cookie, headers=headers)
+    except LegacyError:
+        return False
+    return code == 200 and "clientType" in body
+
+
+def _redfish_path(value: str) -> str:
+    if not value or len(value) > 512 or any(ch in value for ch in "\r\n\x00\\"):
+        raise LegacyError("Redfish вернул некорректный путь iKVM")
+    u = urllib.parse.urlsplit(value)
+    if u.scheme or u.netloc:
+        raise LegacyError("Redfish вернул ссылку iKVM на другой узел")
+    path = u.path
+    if u.query:
+        path += "?" + u.query
+    if not path.startswith("/") or path.startswith("//"):
+        raise LegacyError("Redfish вернул некорректный путь iKVM")
+    return path
+
+
+def _redfish_logout(host: str, scheme: str, session: str, token: str, timeout: float = 5.0) -> None:
+    if not (session and token):
+        return
+    try:
+        _request(host, session, method="DELETE",
+                 headers={"X-Auth-Token": token, "Accept": "application/json"},
+                 timeout=min(timeout, 5), scheme=scheme)
+    except Exception:
+        pass
+
+
+def _console_redfish_launch(host: str, user: str, password: str, timeout: float, scheme: str,
+                            sid: str = "", cookie: str = "") -> ConsoleLaunch:
+    rcode, rheaders, rcookies, _ = _request_full(
+        host, _REDFISH_SESSIONS, timeout=timeout, scheme=scheme, method="POST",
+        json_body={"UserName": user, "Password": password},
+        headers={"Accept": "application/json"})
+    if rcode in (401, 403):
+        raise AuthFailed()
+    rf_token = ""
+    rf_session = ""
+    if rcode in (200, 201):
+        rf_token = _header(rheaders, "X-Auth-Token")
+        if rf_token and (len(rf_token) > 256 or any(ch in rf_token for ch in "\r\n")):
+            raise LegacyError("Redfish вернул некорректный токен сессии")
+        loc = _header(rheaders, "Location")
+        if loc.startswith(_REDFISH_SESSIONS + "/"):
+            try:
+                rf_session = _redfish_path(loc)
+            except LegacyError:
+                rf_session = ""
+        if not sid:
+            for c in rcookies:
+                m = re.search(r"(?:^|;\s*)SID=([^;,\s]+)", c)
+                if m and m.group(1):
+                    sid = m.group(1)
+                    break
+    elif rcode not in (404, 405):
+        raise LegacyError(f"Redfish /SessionService/Sessions: HTTP {rcode}")
+    try:
+        if sid and not cookie:
+            cookie = _html5_cookie(sid)
+        headers = {"Accept": "application/json"}
+        if rf_token:
+            headers["X-Auth-Token"] = rf_token
+        else:
+            basic = base64.b64encode(f"{user}:{password}".encode("utf-8")).decode("ascii")
+            headers["Authorization"] = f"Basic {basic}"
+        uri = ""
+        for path in _REDFISH_IKVM_PATHS:
+            code, _, _, body = _request_full(host, path, timeout=timeout, scheme=scheme, headers=headers,
+                                             cookie=cookie, referer=f"{scheme}://{host}/")
+            if code == 404:
+                continue
+            if code in (401, 403):
+                raise AuthFailed()
+            if code != 200:
+                raise LegacyError(f"Redfish {path}: HTTP {code}")
+            try:
+                doc = json.loads(body)
+            except ValueError:
+                raise LegacyError(f"Redfish {path}: некорректный JSON") from None
+            if not isinstance(doc, dict) or not isinstance(doc.get("URI"), str):
+                raise LegacyError(f"Redfish {path}: нет URI консоли")
+            uri = _redfish_path(doc["URI"])
+            break
+        if not uri:
+            raise Unsupported("Redfish iKVM не найден")
+        page_headers = {"Accept": "text/html,application/xhtml+xml,*/*"}
+        if rf_token:
+            page_headers["X-Auth-Token"] = rf_token
+        code, _, _, page = _request_full(host, uri, timeout=timeout, scheme=scheme,
+                                         headers=page_headers, cookie=cookie,
+                                         referer=f"{scheme}://{host}/")
+        if code in (401, 403):
+            raise AuthFailed()
+        if code != 200:
+            raise LegacyError(f"страница HTML5-консоли: HTTP {code}")
+        token = _entry_value(page)
+        if not token:
+            raise LegacyError("на странице HTML5-консоли нет токена entry_value")
+        client_type = _novnc_client_type(host, timeout, scheme, cookie=cookie or None)
+        return ConsoleLaunch(token=token, cookie=cookie, scheme=scheme, client_type=client_type,
+                             variant="redfish", sid=sid, redfish_session=rf_session,
+                             redfish_token=rf_token)
+    except Exception:
+        _redfish_logout(host, scheme, rf_session, rf_token, timeout)
+        raise
+
+
+def console_launch(host: str, user: str, password: str, timeout: float = 20.0,
+                   allow_http: bool = False) -> ConsoleLaunch:
+    """Входит в веб-интерфейс BMC и находит параметры HTML5-консоли Supermicro."""
+    if not user:
+        raise AuthFailed()
+    if SCHEME != "https":
+        schemes = [SCHEME]
+    elif allow_http:
+        schemes = ["https", "http"]
+    else:
+        schemes = ["https"]
+    why: list[str] = []
+    last: LegacyError | None = None
+    for scheme in schemes:
+        sid = ""
+        keep_sid = False
+        try:
+            try:
+                sid = _console_cgi_login(host, user, password, timeout, scheme)
+            except AuthFailed:
+                raise
+            except Unsupported as e:
+                why.append(f"{scheme} {e}")
+            except LegacyError as e:
+                last = e
+                why.append(f"{scheme} {e}")
+                continue
+            if sid:
+                cookie = _html5_cookie(sid)
+                try:
+                    code, _, _, page = _request_full(
+                        host, _HTML5_PATH, timeout=timeout, scheme=scheme, cookie=cookie,
+                        referer=f"{scheme}://{host}/cgi/url_redirect.cgi?url_name=man_ikvm")
+                    if code in (401, 403):
+                        raise AuthFailed()
+                    if code == 200:
+                        token = _entry_value(page)
+                        if token:
+                            client_type = _novnc_client_type(host, timeout, scheme, cookie=cookie)
+                            keep_sid = True
+                            return ConsoleLaunch(token=token, cookie=cookie, scheme=scheme,
+                                                 client_type=client_type, variant="cgi", sid=sid)
+                        why.append(f"{scheme} HTML5-страница не содержит токен")
+                    elif code == 404:
+                        why.append(f"{scheme} HTML5-страница: HTTP 404")
+                    else:
+                        why.append(f"{scheme} HTML5-страница: HTTP {code}")
+                except AuthFailed:
+                    raise
+                except LegacyError as e:
+                    last = e
+                    why.append(f"{scheme} HTML5-страница: {e}")
+            try:
+                launch = _console_redfish_launch(host, user, password, timeout, scheme, sid=sid,
+                                                 cookie=_html5_cookie(sid) if sid else "")
+                keep_sid = bool(sid)
+                return launch
+            except AuthFailed:
+                raise
+            except Unsupported as e:
+                why.append(f"{scheme} {e}")
+            except LegacyError as e:
+                last = e
+                why.append(f"{scheme} {e}")
+        finally:
+            if sid and not keep_sid:
+                _cgi_logout(host, sid, timeout, scheme=scheme)
+    if last is not None and not any("HTTP" in x for x in why):
+        raise last
+    raise Unsupported("; ".join(why) or "HTML5-консоль Supermicro не найдена")
+
+
+def console_logout(host: str, launch: ConsoleLaunch, timeout: float = 5.0) -> None:
+    """Закрывает веб-сессию BMC, открытую для консоли."""
+    if launch.sid:
+        _cgi_logout(host, launch.sid, timeout, scheme=launch.scheme)
+    _redfish_logout(host, launch.scheme, launch.redfish_session, launch.redfish_token, timeout)

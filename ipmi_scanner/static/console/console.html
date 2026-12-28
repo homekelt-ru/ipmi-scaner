@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>__TITLE__</title>
+<link rel="stylesheet" href="/static/console/console.css">
+</head>
+<body>
+<div class="console-bar">
+  <span id="status" class="status" role="status">Подключение…</span>
+  <span id="desktop" class="desktop"></span>
+  <span class="grow"></span>
+  <button type="button" id="cad" class="btn" disabled title="Отправить Ctrl+Alt+Del">Ctrl+Alt+Del</button>
+  <button type="button" id="fs" class="btn" title="Во весь экран">Во весь экран</button>
+</div>
+<div class="console-screen">
+  <canvas id="noVNC_canvas" width="640" height="480">Браузер не поддерживает canvas.</canvas>
+</div>
+<script src="/static/console/core/util.js"></script>
+<script src="/static/console/core/base64.js"></script>
+<script src="/static/console/core/websock.js"></script>
+<script src="/static/console/core/des.js"></script>
+<script src="/static/console/core/input/keysymdef.js"></script>
+<script src="/static/console/core/input/xtscancodes.js"></script>
+<script src="/static/console/core/input/util.js"></script>
+<script src="/static/console/core/input/devices.js"></script>
+<script src="/static/console/core/ast2100/ast2100const.js"></script>
+<script src="/static/console/core/ast2100/ast2100util.js"></script>
+<script src="/static/console/core/ast2100/ast2100idct.js"></script>
+<script src="/static/console/core/ast2100/ast2100.js"></script>
+<script src="/static/console/core/display.js"></script>
+<script src="/static/console/core/inflator.js"></script>
+<script src="/static/console/core/rfb.js"></script>
+<script src="/static/console/core/input/keysym.js"></script>
+<script src="/static/console/console.js"></script>
+</body>
+</html>

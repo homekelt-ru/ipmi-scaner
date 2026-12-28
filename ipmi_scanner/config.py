@@ -57,6 +57,13 @@ class TunnelConfig:
 
 
 @dataclass
+class ConsoleConfig:
+    # Разрешить автоматический переход на HTTP при входе в BMC для HTML5-консоли Supermicro.
+    # По умолчанию только HTTPS: пароль BMC по HTTP передаётся открыто.
+    allow_http: bool = False
+
+
+@dataclass
 class SwitchConfig:
     # опрос коммутаторов по SNMP: 0 — только вручную (кнопкой в панели)
     interval_minutes: int = 30
@@ -112,6 +119,7 @@ class Config:
     bmc: BmcConfig = field(default_factory=BmcConfig)
     iso: IsoConfig = field(default_factory=IsoConfig)
     tunnel: TunnelConfig = field(default_factory=TunnelConfig)
+    console: ConsoleConfig = field(default_factory=ConsoleConfig)
     switches: SwitchConfig = field(default_factory=SwitchConfig)
     sensors: SensorConfig = field(default_factory=SensorConfig)
     ups: UpsConfig = field(default_factory=UpsConfig)
@@ -147,6 +155,7 @@ _ENV = {
     "IPMI_TUNNEL_PORT_MAX": ("tunnel", "port_max", int),
     "IPMI_TUNNEL_IDLE_MINUTES": ("tunnel", "idle_minutes", float),
     "IPMI_TUNNEL_LISTEN": ("tunnel", "listen", str),
+    "IPMI_CONSOLE_ALLOW_HTTP": ("console", "allow_http", lambda s: s.strip().lower() in ("1", "true", "yes", "on")),
     "IPMI_BMC_MAX_PARALLEL": ("bmc", "max_parallel", int),
     "IPMI_SWITCH_INTERVAL_MINUTES": ("switches", "interval_minutes", int),
     "IPMI_SWITCH_TIMEOUT": ("switches", "timeout", float),
@@ -200,6 +209,9 @@ def load(path: str | None) -> Config:
         for k, v in raw.get("tunnel", {}).items():
             if hasattr(cfg.tunnel, k):
                 setattr(cfg.tunnel, k, v)
+        for k, v in raw.get("console", {}).items():
+            if hasattr(cfg.console, k):
+                setattr(cfg.console, k, v)
         for k, v in raw.get("switches", {}).items():
             if hasattr(cfg.switches, k):
                 setattr(cfg.switches, k, v)

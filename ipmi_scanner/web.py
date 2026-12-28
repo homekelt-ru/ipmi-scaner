@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import hmac
+import html as html_lib
 import json
 import logging
 import os
@@ -12,9 +13,9 @@ import time
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlparse
 
-from . import autoinstall, isoserver
+from . import autoinstall, console, isoserver
 from .config import Config
 from .service import ScanService
 from .storage import Storage
@@ -29,6 +30,8 @@ _STATIC_MIME = {
     ".svg": "image/svg+xml",
     ".ico": "image/x-icon",
     ".png": "image/png",
+    ".ttf": "font/ttf",
+    ".woff": "font/woff",
 }
 
 
@@ -54,13 +57,15 @@ def make_handler(cfg: Config, storage: Storage, service: ScanService):
             ok_pwd = hmac.compare_digest(pwd.encode(), cfg.web.password.encode())
             return ok_user and ok_pwd
 
-        def _send(self, status: int, body: bytes, ctype: str) -> None:
+        def _send(self, status: int, body: bytes, ctype: str, headers: dict | None = None) -> None:
             self.send_response(status)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("X-Frame-Options", "DENY")
+            for k, v in (headers or {}).items():
+                self.send_header(k, v)
             self.end_headers()
             self.wfile.write(body)
 
@@ -283,6 +288,117 @@ def make_handler(cfg: Config, storage: Storage, service: ScanService):
                         "expires": info["expires"], "idle_minutes": service.tunnels.idle / 60,
                         "message": f"Туннель открыт на порту {t.port} (закроется после {service.tunnels.idle / 60:g} мин простоя)"})
 
+        def _console(self, body: dict) -> None:
+            """HTML5-консоль Supermicro: сессия + ссылка на страницу панели, без портов и туннеля."""
+            ip, op = str(body.get("ip", "")), body.get("action") or "open"
+            if not storage.host_exists(ip):
+                self._json({"ok": False, "message": "Хост не найден"}, 404)
+                return
+            if op not in ("open", "close", "status"):
+                self._json({"ok": False, "message": "action: open | close | status"}, 400)
+                return
+            client = self.client_address[0]
+            if op == "close":
+                n = service.consoles.close(ip=ip, client=client)
+                self._json({"ok": True, "message": "Консоль закрыта" if n else "Консоль не была открыта"})
+                return
+            if op == "status":
+                sess = service.consoles.find(ip, client)
+                if not sess:
+                    self._json({"ok": True, "open": False})
+                    return
+            else:
+                creds = service.creds_for(ip)
+                if not creds or not creds[0]:
+                    self._json({"ok": False, "message": "Укажите логин и пароль BMC на вкладке «Доступ»"}, 409)
+                    return
+                sess, err = service.consoles.open(ip, creds[0], creds[1] or "", client)
+                if not sess:
+                    self._json({"ok": False, "message": err}, 502)
+                    return
+            info = sess.info(service.consoles.idle)
+            self._json({"ok": True, "open": True, "url": f"/console/{sess.id}", "id": sess.id,
+                        "expires": info["expires"], "idle_minutes": service.consoles.idle / 60,
+                        "message": f"Консоль готова (закроется после {service.consoles.idle / 60:g} мин простоя)"})
+
+        def _console_page(self, sid: str) -> None:
+            sess = service.consoles.get(sid, client=self.client_address[0])
+            if not sess:
+                self._json({"error": "not found"}, 404)
+                return
+            page = (STATIC_DIR / "console" / "console.html").read_text(encoding="utf-8")
+            page = page.replace("__TITLE__", html_lib.escape(f"Консоль {sess.ip}"))
+            ws_path = f"api/console/ws/{quote(sid, safe='')}"
+            cfg = json.dumps({"ws": ws_path, "ip": sess.ip}, ensure_ascii=False)
+            cfg = cfg.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
+            page = page.replace('<script src="/static/console/console.js"></script>',
+                                f'<script>window.CONSOLE_CONFIG = {cfg};</script>\n'
+                                '<script src="/static/console/console.js"></script>')
+            cookie = (f"ipmi_console={quote(sess.ticket, safe='')}; "
+                      f"Path=/api/console/ws/{quote(sid, safe='')}; HttpOnly; SameSite=Strict")
+            self._send(200, page.encode("utf-8"), "text/html; charset=utf-8",
+                       {"Set-Cookie": cookie})
+
+        def _console_ws(self, sid: str) -> None:
+            m = re.search(r"(?:^|;\s*)ipmi_console=([^;\s]+)", self.headers.get("Cookie", ""))
+            ticket = unquote(m.group(1)) if m else ""
+            origin, host = self.headers.get("Origin") or "", self.headers.get("Host") or ""
+            proto = self.headers.get("X-Forwarded-Proto", "").split(",")[0].strip().lower()
+            expected_origin = f"{'https' if proto == 'https' else 'http'}://{host}" if host else ""
+            if not origin or origin.rstrip("/").lower() != expected_origin.lower():
+                self._json({"error": "bad origin"}, 403)
+                return
+            sess = service.consoles.claim(sid, self.client_address[0], ticket)
+            if not sess:
+                self._json({"error": "console session not found or already open"}, 403)
+                return
+            if self.headers.get("Upgrade", "").lower() != "websocket" \
+                    or "upgrade" not in self.headers.get("Connection", "").lower() \
+                    or self.headers.get("Sec-WebSocket-Version") != "13":
+                self._json({"error": "websocket upgrade required"}, 400)
+                return
+            key = (self.headers.get("Sec-WebSocket-Key") or "").strip()
+            if not key:
+                self._json({"error": "missing Sec-WebSocket-Key"}, 400)
+                return
+            try:
+                upstream, server_init, upstream_left = console.open_and_handshake(sess)
+            except console.WsError as e:
+                log.warning("Консоль %s: не удалось подключиться к BMC: %s", sess.ip, e)
+                service.consoles.finish(sess)
+                self._json({"error": str(e)}, 502)
+                return
+            except Exception:
+                log.exception("Консоль %s: ошибка подключения к BMC", sess.ip)
+                service.consoles.finish(sess)
+                self._json({"error": "Не удалось подключиться к консоли BMC"}, 502)
+                return
+            protos = [p.strip().lower() for p in self.headers.get("Sec-WebSocket-Protocol", "").split(",")]
+            proto = "Sec-WebSocket-Protocol: binary\r\n" if "binary" in protos else ""
+            response = ("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n"
+                        "Connection: Upgrade\r\n"
+                        f"Sec-WebSocket-Accept: {console.ws_accept(key)}\r\n{proto}\r\n")
+            try:
+                self.wfile.write(response.encode("ascii"))
+                self.wfile.flush()
+            except OSError:
+                upstream.close()
+                service.consoles.finish(sess)
+                return
+            self.close_connection = True
+            client_ws = console.WebSocketConn(self.connection, outgoing_masked=False)
+            service.consoles.attach(sess, self.connection, upstream.sock)
+            try:
+                client_left = console.downstream_rfb_handshake(client_ws, server_init, upstream_left)
+                console.relay(sess, client_ws, upstream, client_left)
+            except (console.WsError, OSError, EOFError) as e:
+                log.debug("Консоль %s: %s", sess.ip, e)
+            finally:
+                service.consoles.detach(sess, self.connection, upstream.sock)
+                client_ws.close()
+                upstream.close()
+                service.consoles.finish(sess)
+
         def _collect(self, body: dict) -> None:
             if body.get("all"):
                 ips = [h["ip"] for h in storage.hosts()
@@ -301,10 +417,18 @@ def make_handler(cfg: Config, storage: Storage, service: ScanService):
 
         # --- routes ---
         def do_GET(self):
+            parsed = urlparse(self.path)
+            path = parsed.path
+            if path.startswith("/api/console/ws/"):
+                # Аутентификация по одноразовому ticket'у сессии, привязанному к IP;
+                # браузер не обязан повторять Basic Auth в WebSocket-рукопожатии.
+                self._console_ws(path[len("/api/console/ws/"):])
+                return
             if not self._guard():
                 return
-            path = urlparse(self.path).path
-            if path in ("/", "/index.html"):
+            if path.startswith("/console/"):
+                self._console_page(path[len("/console/"):])
+            elif path in ("/", "/index.html"):
                 self._send(200, INDEX_HTML, "text/html; charset=utf-8")
             elif path.startswith("/static/"):
                 name = path[len("/static/"):]
@@ -435,7 +559,7 @@ def make_handler(cfg: Config, storage: Storage, service: ScanService):
                                       note if isinstance(note, str) else None,
                                       rack if isinstance(rack, str) else None)
                 self._json({"ok": ok}, 200 if ok else 404)
-            elif path in ("/api/creds", "/api/collect", "/api/media", "/api/autoinstall", "/api/tunnel",
+            elif path in ("/api/creds", "/api/collect", "/api/media", "/api/autoinstall", "/api/tunnel", "/api/console",
                           "/api/power", "/api/uid",
                           "/api/switches", "/api/switches/update", "/api/switches/delete", "/api/switches/poll",
                           "/api/sensors", "/api/sensors/update", "/api/sensors/delete", "/api/sensors/poll",
@@ -457,6 +581,8 @@ def make_handler(cfg: Config, storage: Storage, service: ScanService):
                     self._uid(body)
                 elif path == "/api/tunnel":
                     self._tunnel(body)
+                elif path == "/api/console":
+                    self._console(body)
                 elif path == "/api/switches":
                     data = dict(body)
                     data.setdefault("snmp_version", cfg.switches.snmp_version)

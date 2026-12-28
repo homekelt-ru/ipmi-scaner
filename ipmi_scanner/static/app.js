@@ -655,6 +655,18 @@ $("#tunOpen").onclick = async () => {
   if (r.ok && r.url) window.open(r.url, "_blank", "noopener");
 };
 $("#tunClose").onclick = async () => { const r = await api("/api/tunnel", { ip: dlgIp, action: "close" }); showTunnel(null); $("#tunMsg").textContent = r.message || ""; };
+function showConsole(r) {
+  const m = $("#conMsg");
+  if (!r || !r.ok) { m.innerHTML = r ? `<span class="bad">${esc(r.message || r.error || "Ошибка")}</span>` : ""; return; }
+  m.innerHTML = `Консоль открыта: <a href="${esc(r.url)}" target="_blank" rel="noopener">открыть в новой вкладке</a><br>
+    <span class="muted">Сессия закроется после ${esc(r.idle_minutes)} мин простоя или при закрытии вкладки консоли.</span>`;
+}
+$("#conOpen").onclick = async () => {
+  $("#conMsg").textContent = "Вхожу в BMC и открываю консоль…";
+  const r = await api("/api/console", { ip: dlgIp, action: "open" });
+  showConsole(r);
+  if (r.ok && r.url) window.open(r.url, "_blank", "noopener");
+};
 function openDlg(ip) {
   const h = hosts.find(x => x.ip === ip); if (!h) return;
   dlgIp = ip;
@@ -669,6 +681,7 @@ function openDlg(ip) {
   $("#aiMsg").innerHTML = ""; $("#aiPass").value = ""; $("#aiConfirm").checked = false; aiRestore();
   fillHostNet(h); $("#hnStatus").innerHTML = "";
   showTunnel(null); api("/api/tunnel", { ip, action: "status" }).then(r => { if (dlgIp === ip && r.open) showTunnel(r); });
+  $("#conMsg").textContent = "";
   showTab("tabInfo"); loadIso(); renderDlg(); $("#dlg").showModal();
   loadUid(ip);
 }

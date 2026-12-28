@@ -11,6 +11,7 @@ import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 
 from . import autoinstall, bmc, metrics, scanner, sensors, smbserver, switches, ups
+from .console import ConsoleManager
 from .tunnel import TunnelManager
 from .config import Config
 from .storage import Storage, norm_mac
@@ -105,6 +106,8 @@ class ScanService:
                            if cfg.clickhouse.url else None)
         t = cfg.tunnel
         self.tunnels = TunnelManager(t.port_min, t.port_max, t.listen, t.idle_minutes * 60)
+        self.consoles = ConsoleManager(idle_seconds=t.idle_minutes * 60,
+                                       allow_http=cfg.console.allow_http)
 
     @property
     def collecting(self) -> list[str]:

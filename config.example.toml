@@ -34,6 +34,11 @@ max_parallel = 8
 # Автоопрос серверов (сбор данных BMC) в минутах; 0 — только вручную.
 interval_minutes = 30
 
+[console]
+# HTML5-консоль Supermicro через панель. По умолчанию вход в BMC только по HTTPS;
+# true разрешает fallback на HTTP для устаревших BMC (пароль BMC по HTTP передаётся открыто).
+allow_http = false
+
 [switches]
 # Опрос коммутаторов (Cisco, SNR, MikroTik и др.) по SNMP. По умолчанию раз в 30 минут; 0 — только вручную.
 interval_minutes = 30
