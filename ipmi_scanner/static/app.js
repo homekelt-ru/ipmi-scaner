@@ -23,6 +23,9 @@ async function api(path, body) {
   const r = await fetch(path, opt);
   const data = await r.json().catch(() => ({}));
   if (!r.ok && !data.message) data.message = data.error || ("HTTP " + r.status);
+  if (data && typeof data === "object") {
+    Object.defineProperty(data, "_status", { value: r.status, enumerable: false, configurable: true });
+  }
   return data;
 }
 
@@ -393,18 +396,42 @@ racksGrid.addEventListener("drop", e => {
   if (ip) moveRack(ip, card.dataset.rack || "");
 });
 
+function resetAccessUi() {
+  me = { username: "", role: "", admin: false };
+  applyRoleUi();
+  hosts = []; scans = []; switches = []; sensors = []; upsList = []; users = []; collecting = [];
+  energy = null;
+  if ($("#dlg").open) $("#dlg").close();
+  dlgIp = null;
+  if ($("#userDlg") && $("#userDlg").open) $("#userDlg").close();
+  setPage("servers");
+  render();
+  renderOverview();
+  renderClimate(false);
+  renderUps(false);
+  renderSwitches();
+  renderHistory();
+  renderUsers();
+  renderRacks();
+  if ($("#dlg").open) $("#dlg").close();
+}
+
 async function refresh() {
   const error = $("#refreshError");
   const meResp = await api("/api/me").catch(() => null);
-  if (!meResp || typeof meResp.username !== "string" || !meResp.username) {
+  if ((meResp && meResp._status === 401) || (meResp?.message || "").startsWith("HTTP 401")) {
     error.textContent = "Сессия недействительна — обновите страницу и войдите снова.";
     error.hidden = false;
-    hosts = []; scans = []; switches = []; sensors = []; upsList = []; users = []; collecting = [];
-    if ($("#dlg").open) $("#dlg").close();
-    dlgIp = null;
-    if ($("#userDlg") && $("#userDlg").open) $("#userDlg").close();
-    render();
+    resetAccessUi();
     $("#status").textContent = "Нет доступа";
+    $("#status").title = "";
+    $("#status").className = "pill statuspill warn";
+    return;
+  }
+  if (!meResp || typeof meResp.username !== "string") {
+    if (error.hidden) error.textContent = "Не удалось обновить панель. Данные могут быть устаревшими. Повторяем автоматически.";
+    error.hidden = false;
+    $("#status").textContent = "Нет обновлений";
     $("#status").title = "";
     $("#status").className = "pill statuspill warn";
     return;
@@ -414,7 +441,9 @@ async function refresh() {
     me = meResp;
     applyRoleUi();
     if (wasAdmin && !me.admin) {
-      users = [];
+      users = []; switches = []; sensors = []; upsList = []; scans = [];
+      renderUsers(); renderSwitches(); renderClimate(false); renderUps(false);
+      renderHistory(); renderOverview();
       if (curTab === "aiBox") showTab("tabInfo");
       if (ADMIN_PAGES.includes(curPage)) setPage("servers");
       if ($("#userDlg") && $("#userDlg").open) $("#userDlg").close();

@@ -9,6 +9,7 @@ import logging
 import os
 import re
 import shutil
+import threading
 import time
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -36,6 +37,55 @@ _STATIC_MIME = {
 
 
 def make_handler(cfg: Config, storage: Storage, service: ScanService):
+    auth_lock = threading.Lock()
+    auth_failures: dict[tuple, list[float]] = {}
+    auth_inflight: dict[tuple, int] = {}
+    AUTH_WINDOW = 60.0
+
+    def _prune_auth_locked(now: float) -> None:
+        stale = [k for k, v in auth_failures.items()
+                 if not any(now - t < AUTH_WINDOW for t in v) and not auth_inflight.get(k)]
+        for k in stale:
+            auth_failures.pop(k, None)
+        for k in list(auth_inflight):
+            if auth_inflight[k] <= 0:
+                auth_inflight.pop(k, None)
+        if len(auth_failures) > 2000:
+            extra = len(auth_failures) - 2000
+            for k in sorted(auth_failures, key=lambda key: max(auth_failures[key]))[:extra]:
+                if not auth_inflight.get(k):
+                    auth_failures.pop(k, None)
+
+    def _auth_keys(client: str, username: str):
+        return [(("ip", client), 30), (("login", client, username.lower()), 10)]
+
+    def _reserve_auth_locked(keys, now: float) -> bool:
+        _prune_auth_locked(now)
+        for key, limit in keys:
+            recent = [t for t in auth_failures.get(key, []) if now - t < AUTH_WINDOW]
+            if recent:
+                auth_failures[key] = recent
+            if len(recent) + auth_inflight.get(key, 0) >= limit:
+                return False
+        for key, _ in keys:
+            auth_inflight[key] = auth_inflight.get(key, 0) + 1
+        return True
+
+    def _finish_auth_locked(keys, success: bool, now: float) -> None:
+        for key, limit in keys:
+            n = auth_inflight.get(key, 0)
+            if n <= 1:
+                auth_inflight.pop(key, None)
+            else:
+                auth_inflight[key] = n - 1
+            if not success:
+                recent = [t for t in auth_failures.get(key, []) if now - t < AUTH_WINDOW]
+                recent.append(now)
+                auth_failures[key] = recent[-max(limit + 5, 20):]
+        if success:
+            # Не сбрасываем общий IP-счётчик, только ошибки конкретного логина.
+            auth_failures.pop(keys[1][0], None)
+
     class Handler(BaseHTTPRequestHandler):
         server_version = "ipmi-scanner"
 
@@ -43,6 +93,13 @@ def make_handler(cfg: Config, storage: Storage, service: ScanService):
             log.debug("%s %s", self.address_string(), fmt % args)
 
         # --- helpers ---
+        def _client_ip(self) -> str:
+            if cfg.web.trust_proxy:
+                xff = self.headers.get("X-Forwarded-For", "").split(",")[0].strip()
+                if xff:
+                    return xff
+            return self.client_address[0]
+
         def _resolve_user(self) -> dict | None:
             if not cfg.web.password:
                 # Прежний режим без пароля: локальный администратор (изменения вне
@@ -55,13 +112,23 @@ def make_handler(cfg: Config, storage: Storage, service: ScanService):
                 user, _, pwd = base64.b64decode(h[6:]).decode().partition(":")
             except Exception:
                 return None
-            if cfg.web.username and cfg.web.password:
-                ok_user = hmac.compare_digest(user.encode(), cfg.web.username.encode())
-                ok_pwd = hmac.compare_digest(pwd.encode(), cfg.web.password.encode())
-                if ok_user and ok_pwd:
-                    return {"id": None, "username": cfg.web.username, "role": "admin", "admin": True}
-            db_user = storage.authenticate_user(user, pwd)
-            return db_user
+            client = self._client_ip()
+            keys = _auth_keys(client, user)
+            now = time.time()
+            with auth_lock:
+                if not _reserve_auth_locked(keys, now):
+                    return None
+            result = None
+            try:
+                if hmac.compare_digest(user.encode(), cfg.web.username.encode()) \
+                        and hmac.compare_digest(pwd.encode(), cfg.web.password.encode()):
+                    result = {"id": None, "username": cfg.web.username, "role": "admin", "admin": True}
+                else:
+                    result = storage.authenticate_user(user, pwd)
+            finally:
+                with auth_lock:
+                    _finish_auth_locked(keys, result is not None, time.time())
+            return result
 
         def _authorized(self) -> bool:
             self.user = self._resolve_user()
@@ -95,7 +162,7 @@ def make_handler(cfg: Config, storage: Storage, service: ScanService):
             return True
 
         def _has_config_admin(self) -> bool:
-            return bool(cfg.web.password and cfg.web.username)
+            return bool(cfg.web.password)
 
         def _owner_key(self) -> tuple[int | None, str]:
             u = self.user or {}
@@ -320,7 +387,7 @@ def make_handler(cfg: Config, storage: Storage, service: ScanService):
             if op not in ("open", "close", "status"):
                 self._json({"ok": False, "message": "action: open | close | status"}, 400)
                 return
-            client = self.client_address[0]
+            client = self._client_ip()
             owner_id, owner_name = self._owner_key()
             if op == "close":
                 n = service.tunnels.close(ip, client, owner_id=owner_id, owner_name=owner_name)
@@ -421,7 +488,7 @@ def make_handler(cfg: Config, storage: Storage, service: ScanService):
             if op not in ("open", "close", "status"):
                 self._json({"ok": False, "message": "action: open | close | status"}, 400)
                 return
-            client = self.client_address[0]
+            client = self._client_ip()
             owner_id, owner_name = self._owner_key()
             if op == "close":
                 n = service.consoles.close(ip=ip, client=client, owner_id=owner_id, owner_name=owner_name)
@@ -449,7 +516,7 @@ def make_handler(cfg: Config, storage: Storage, service: ScanService):
 
         def _console_page(self, sid: str) -> None:
             owner_id, owner_name = self._owner_key()
-            sess = service.consoles.get(sid, client=self.client_address[0],
+            sess = service.consoles.get(sid, client=self._client_ip(),
                                          owner_id=owner_id, owner_name=owner_name)
             if not sess:
                 self._json({"error": "not found"}, 404)
@@ -466,36 +533,48 @@ def make_handler(cfg: Config, storage: Storage, service: ScanService):
             page = page.replace('<script src="/static/console/console.js"></script>',
                                 f'<script>window.CONSOLE_CONFIG = {cfg};</script>\n'
                                 '<script src="/static/console/console.js"></script>')
+            secure = "; Secure" if self.headers.get("X-Forwarded-Proto", "").split(",")[0].strip().lower() == "https" else ""
             cookie = (f"ipmi_console={quote(sess.ticket, safe='')}; "
-                      f"Path=/api/console/ws/{quote(sid, safe='')}; HttpOnly; SameSite=Strict")
+                      f"Path=/api/console/ws/{quote(sid, safe='')}; HttpOnly; SameSite=Strict{secure}")
             self._send(200, page.encode("utf-8"), "text/html; charset=utf-8",
                        {"Set-Cookie": cookie})
 
         def _console_ws(self, sid: str) -> None:
             m = re.search(r"(?:^|;\s*)ipmi_console=([^;\s]+)", self.headers.get("Cookie", ""))
             ticket = unquote(m.group(1)) if m else ""
-            origin, host = self.headers.get("Origin") or "", self.headers.get("Host") or ""
-            proto = self.headers.get("X-Forwarded-Proto", "").split(",")[0].strip().lower()
-            expected_origin = f"{'https' if proto == 'https' else 'http'}://{host}" if host else ""
-            if not origin or origin.rstrip("/").lower() != expected_origin.lower():
+            origin, host = (self.headers.get("Origin") or "").rstrip("/").lower(), (self.headers.get("Host") or "").lower()
+            raw_proto = self.headers.get("X-Forwarded-Proto", "").split(",")[0].strip().lower()
+            if not origin or not host:
                 self._json({"error": "bad origin"}, 403)
                 return
-            sess = service.consoles.claim(sid, self.client_address[0], ticket)
+            if raw_proto and raw_proto not in ("http", "https"):
+                self._json({"error": "bad origin"}, 403)
+                return
+            origins = {f"{raw_proto}://{host}"} if raw_proto else {f"http://{host}", f"https://{host}"}
+            if origin not in origins:
+                self._json({"error": "bad origin"}, 403)
+                return
+            conn_tokens = [t.strip().lower() for t in (self.headers.get("Connection") or "").split(",")]
+            if self.headers.get("Upgrade", "").strip().lower() != "websocket" \
+                    or "upgrade" not in conn_tokens \
+                    or (self.headers.get("Sec-WebSocket-Version") or "").strip() != "13":
+                self._json({"error": "websocket upgrade required"}, 400)
+                return
+            key = (self.headers.get("Sec-WebSocket-Key") or "").strip()
+            try:
+                key_bytes = base64.b64decode(key.encode("ascii"), validate=True)
+            except Exception:
+                key_bytes = b""
+            if len(key_bytes) != 16:
+                self._json({"error": "invalid Sec-WebSocket-Key"}, 400)
+                return
+            sess = service.consoles.claim(sid, self._client_ip(), ticket)
             if not sess:
                 self._json({"error": "console session not found or already open"}, 403)
                 return
             if not self._console_access_ok(sess):
                 service.consoles.finish(sess)
                 self._json({"error": "console session not found or already open"}, 403)
-                return
-            if self.headers.get("Upgrade", "").lower() != "websocket" \
-                    or "upgrade" not in self.headers.get("Connection", "").lower() \
-                    or self.headers.get("Sec-WebSocket-Version") != "13":
-                self._json({"error": "websocket upgrade required"}, 400)
-                return
-            key = (self.headers.get("Sec-WebSocket-Key") or "").strip()
-            if not key:
-                self._json({"error": "missing Sec-WebSocket-Key"}, 400)
                 return
             try:
                 upstream, server_init, upstream_left = console.open_and_handshake(sess)
@@ -764,7 +843,8 @@ def make_handler(cfg: Config, storage: Storage, service: ScanService):
                     return
                 if path in ("/api/switches", "/api/switches/update", "/api/switches/delete", "/api/switches/poll",
                             "/api/sensors", "/api/sensors/update", "/api/sensors/delete", "/api/sensors/poll",
-                            "/api/ups", "/api/ups/update", "/api/ups/delete", "/api/ups/poll"):
+                            "/api/ups", "/api/ups/update", "/api/ups/delete", "/api/ups/poll",
+                            "/api/hostnet", "/api/resolve"):
                     if not self._require_admin():
                         return
                 if path == "/api/creds":

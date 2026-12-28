@@ -195,7 +195,7 @@ class WsStream:
             op, data = self.ws.recv_message()
             if op == 0x8:
                 raise WsClosed("BMC закрыл консоль")
-            self.buf += data if op == 0x2 else data.decode("latin-1").encode("latin-1")
+            self.buf += data
         out = bytes(self.buf[:n])
         del self.buf[:n]
         return out
@@ -243,7 +243,7 @@ def _connect_upstream(host: str, scheme: str, timeout: float) -> tuple[socket.so
         raise WsError(f"нет соединения с BMC {hostname}:{port}: {e}") from None
     if scheme == "https":
         try:
-            sock = supermicro._CTX.wrap_socket(raw, server_hostname=hostname)
+            sock = supermicro._CONSOLE_CTX.wrap_socket(raw, server_hostname=hostname)
         except (OSError, ssl.SSLError) as e:
             raw.close()
             raise WsError(f"TLS-соединение с BMC не установлено: {e}") from None
@@ -409,11 +409,13 @@ class ConsoleSession:
 
 class ConsoleManager:
     def __init__(self, idle_seconds: float = 900, max_sessions: int = 20,
-                 max_lifetime: float = MAX_LIFETIME, allow_http: bool = False):
+                 max_lifetime: float = MAX_LIFETIME, allow_http: bool = False,
+                 max_per_owner: int = 5):
         self.idle = idle_seconds
         self.max_sessions = max_sessions
         self.max_lifetime = max_lifetime
         self.allow_http = allow_http
+        self.max_per_owner = max_per_owner
         self._lock = threading.Lock()
         self._sessions: dict[str, ConsoleSession] = {}
         self._stop = threading.Event()
@@ -432,6 +434,10 @@ class ConsoleManager:
                     return s, ""
             if len(self._sessions) >= self.max_sessions:
                 return None, f"Открыто максимум консолей ({self.max_sessions}) — закройте ненужные"
+            own = sum(1 for s in self._sessions.values()
+                      if not s.closed and s.owner_id == owner_id and s.owner_name == owner_name)
+            if own >= self.max_per_owner:
+                return None, f"Открыто максимум консолей для пользователя ({self.max_per_owner})"
         try:
             launch = supermicro.console_launch(host, user, password, timeout=timeout,
                                                allow_http=self.allow_http)
@@ -450,6 +456,12 @@ class ConsoleManager:
                 threading.Thread(target=supermicro.console_logout, args=(host, launch),
                                  daemon=True).start()
                 return None, f"Открыто максимум консолей ({self.max_sessions}) — закройте ненужные"
+            own = sum(1 for s in self._sessions.values()
+                      if not s.closed and s.owner_id == owner_id and s.owner_name == owner_name)
+            if own >= self.max_per_owner:
+                threading.Thread(target=supermicro.console_logout, args=(host, launch),
+                                 daemon=True).start()
+                return None, f"Открыто максимум консолей для пользователя ({self.max_per_owner})"
             for s in self._sessions.values():
                 if (not s.closed and s.host == host and s.client == client
                         and s.owner_id == owner_id and s.owner_name == owner_name):
@@ -622,7 +634,7 @@ def relay(session: ConsoleSession, client_ws: WebSocketConn, upstream_ws: WebSoc
                 if op == 0x2:
                     dst.send_binary(payload)
                 elif op == 0x1:
-                    dst.send_text(payload.decode("latin-1"))
+                    dst._send_frame(0x1, payload)
         except (OSError, EOFError, WsError):
             pass
         finally:

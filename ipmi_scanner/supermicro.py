@@ -35,7 +35,10 @@ def _tls_context() -> ssl.SSLContext:
     return ctx
 
 
-_CTX = _tls_context()
+_CTX = ssl.create_default_context()
+_CTX.check_hostname = False
+_CTX.verify_mode = ssl.CERT_NONE
+_CONSOLE_CTX = _tls_context()
 
 
 class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -53,6 +56,8 @@ class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
 
 
 _OPENER = urllib.request.build_opener(_SafeRedirectHandler(), urllib.request.HTTPSHandler(context=_CTX))
+_CONSOLE_OPENER = urllib.request.build_opener(_SafeRedirectHandler(),
+                                              urllib.request.HTTPSHandler(context=_CONSOLE_CTX))
 
 _HAPI_RE = re.compile(r"HAPI_STATUS\s*:\s*(\d+)", re.I)
 _COOKIE_RE = re.compile(r"'SESSION_COOKIE'\s*:\s*'([^']+)'", re.I)
@@ -82,7 +87,7 @@ def _request_full(host: str, path: str, data: dict[str, str] | None = None, *,
                   cookie: str | None = None, referer: str | None = None, timeout: float = 20.0,
                   method: str | None = None, scheme: str | None = None,
                   headers: dict[str, str] | None = None,
-                  json_body: dict | None = None) -> tuple[int, object, list[str], str]:
+                  json_body: dict | None = None, legacy_tls: bool = False) -> tuple[int, object, list[str], str]:
     body = None
     ctype = ""
     if json_body is not None:
@@ -115,8 +120,9 @@ def _request_full(host: str, path: str, data: dict[str, str] | None = None, *,
         req.add_header("Cookie", cookie)
     for k, v in (headers or {}).items():
         req.add_header(k, v)
+    opener = _CONSOLE_OPENER if legacy_tls else _OPENER
     try:
-        with _OPENER.open(req, timeout=timeout) as r:
+        with opener.open(req, timeout=timeout) as r:
             raw = r.read(1024 * 1024)
             code = r.status
             resp_headers = r.headers
@@ -137,10 +143,11 @@ def _request(host: str, path: str, data: dict[str, str] | None = None, *,
              cookie: str | None = None, referer: str | None = None, timeout: float = 20.0,
              method: str | None = None, scheme: str | None = None,
              headers: dict[str, str] | None = None,
-             json_body: dict | None = None) -> tuple[int, list[str], str]:
+             json_body: dict | None = None, legacy_tls: bool = False) -> tuple[int, list[str], str]:
     code, _, cookies, body = _request_full(host, path, data, cookie=cookie, referer=referer,
                                             timeout=timeout, method=method, scheme=scheme,
-                                            headers=headers, json_body=json_body)
+                                            headers=headers, json_body=json_body,
+                                            legacy_tls=legacy_tls)
     return code, cookies, body
 
 
@@ -260,9 +267,11 @@ def _cgi_cookie(sid: str) -> str:
     return f"SID={sid}; langSetFlag=0; language=English"
 
 
-def _cgi_logout(host: str, sid: str, timeout: float, scheme: str = SCHEME) -> None:
+def _cgi_logout(host: str, sid: str, timeout: float, scheme: str = SCHEME,
+                legacy_tls: bool = False) -> None:
     try:
-        _request(host, "/cgi/logout.cgi", cookie=_cgi_cookie(sid), timeout=min(timeout, 5), scheme=scheme)
+        _request(host, "/cgi/logout.cgi", cookie=_cgi_cookie(sid), timeout=min(timeout, 5),
+                 scheme=scheme, legacy_tls=legacy_tls)
     except Exception:
         pass
 
@@ -410,7 +419,8 @@ def _html5_cookie(sid: str) -> str:
 def _console_cgi_login(host: str, user: str, password: str, timeout: float, scheme: str) -> str:
     form = {"name": user, "pwd": password}
     try:
-        code, _, _, page = _request_full(host, "/", timeout=min(timeout, 8), scheme=scheme)
+        code, _, _, page = _request_full(host, "/", timeout=min(timeout, 8), scheme=scheme,
+                                         legacy_tls=True)
     except LegacyError:
         code, page = 0, ""
     if code == 200 and _BASE64_FORM_RE.search(page):
@@ -422,14 +432,15 @@ def _console_cgi_login(host: str, user: str, password: str, timeout: float, sche
         }
     code, _, cookies, body = _request_full(host, "/cgi/login.cgi", form, timeout=timeout, scheme=scheme,
                                            cookie="langSetFlag=0; language=English",
-                                           referer=f"{scheme}://{host}/")
+                                           referer=f"{scheme}://{host}/", legacy_tls=True)
     if code in (400, 404, 405):
         raise Unsupported(f"cgi /cgi/login.cgi: HTTP {code}")
     sid = _sid_from_cookies(cookies)
-    if code != 200 or not sid or "login_alert" in body:
-        if code in (200, 401, 403):
-            raise AuthFailed()
-        raise Unsupported(f"cgi /cgi/login.cgi: HTTP {code}")
+    low = body.lower()
+    if code in (401, 403) or "login_alert" in low:
+        raise AuthFailed()
+    if code != 200 or not sid:
+        raise Unsupported(f"cgi /cgi/login.cgi: HTTP {code}" + (" без SID" if code == 200 else ""))
     return sid
 
 
@@ -451,7 +462,7 @@ def _novnc_client_type(host: str, timeout: float, scheme: str, *,
                        cookie: str | None = None, headers: dict[str, str] | None = None) -> bool:
     try:
         code, _, body = _request(host, _NOVNC_RFB_PATH, timeout=min(timeout, 8), scheme=scheme,
-                                 cookie=cookie, headers=headers)
+                                 cookie=cookie, headers=headers, legacy_tls=True)
     except LegacyError:
         return False
     return code == 200 and "clientType" in body
@@ -477,7 +488,7 @@ def _redfish_logout(host: str, scheme: str, session: str, token: str, timeout: f
     try:
         _request(host, session, method="DELETE",
                  headers={"X-Auth-Token": token, "Accept": "application/json"},
-                 timeout=min(timeout, 5), scheme=scheme)
+                 timeout=min(timeout, 5), scheme=scheme, legacy_tls=True)
     except Exception:
         pass
 
@@ -487,7 +498,7 @@ def _console_redfish_launch(host: str, user: str, password: str, timeout: float,
     rcode, rheaders, rcookies, _ = _request_full(
         host, _REDFISH_SESSIONS, timeout=timeout, scheme=scheme, method="POST",
         json_body={"UserName": user, "Password": password},
-        headers={"Accept": "application/json"})
+        headers={"Accept": "application/json"}, legacy_tls=True)
     if rcode in (401, 403):
         raise AuthFailed()
     rf_token = ""
@@ -522,7 +533,7 @@ def _console_redfish_launch(host: str, user: str, password: str, timeout: float,
         uri = ""
         for path in _REDFISH_IKVM_PATHS:
             code, _, _, body = _request_full(host, path, timeout=timeout, scheme=scheme, headers=headers,
-                                             cookie=cookie, referer=f"{scheme}://{host}/")
+                                             cookie=cookie, referer=f"{scheme}://{host}/", legacy_tls=True)
             if code == 404:
                 continue
             if code in (401, 403):
@@ -544,7 +555,7 @@ def _console_redfish_launch(host: str, user: str, password: str, timeout: float,
             page_headers["X-Auth-Token"] = rf_token
         code, _, _, page = _request_full(host, uri, timeout=timeout, scheme=scheme,
                                          headers=page_headers, cookie=cookie,
-                                         referer=f"{scheme}://{host}/")
+                                         referer=f"{scheme}://{host}/", legacy_tls=True)
         if code in (401, 403):
             raise AuthFailed()
         if code != 200:
@@ -593,7 +604,8 @@ def console_launch(host: str, user: str, password: str, timeout: float = 20.0,
                 try:
                     code, _, _, page = _request_full(
                         host, _HTML5_PATH, timeout=timeout, scheme=scheme, cookie=cookie,
-                        referer=f"{scheme}://{host}/cgi/url_redirect.cgi?url_name=man_ikvm")
+                        referer=f"{scheme}://{host}/cgi/url_redirect.cgi?url_name=man_ikvm",
+                        legacy_tls=True)
                     if code in (401, 403):
                         raise AuthFailed()
                     if code == 200:
@@ -627,7 +639,7 @@ def console_launch(host: str, user: str, password: str, timeout: float = 20.0,
                 why.append(f"{scheme} {e}")
         finally:
             if sid and not keep_sid:
-                _cgi_logout(host, sid, timeout, scheme=scheme)
+                _cgi_logout(host, sid, timeout, scheme=scheme, legacy_tls=True)
     if last is not None and not any("HTTP" in x for x in why):
         raise last
     raise Unsupported("; ".join(why) or "HTML5-консоль Supermicro не найдена")
@@ -636,5 +648,5 @@ def console_launch(host: str, user: str, password: str, timeout: float = 20.0,
 def console_logout(host: str, launch: ConsoleLaunch, timeout: float = 5.0) -> None:
     """Закрывает веб-сессию BMC, открытую для консоли."""
     if launch.sid:
-        _cgi_logout(host, launch.sid, timeout, scheme=launch.scheme)
+        _cgi_logout(host, launch.sid, timeout, scheme=launch.scheme, legacy_tls=True)
     _redfish_logout(host, launch.scheme, launch.redfish_session, launch.redfish_token, timeout)

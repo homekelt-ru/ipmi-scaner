@@ -132,5 +132,29 @@ class WebTunnelTest(unittest.TestCase):
                 srv.shutdown(); svc.tunnels.close_all(); bmc.close()
 
 
+
+class TunnelOwnerTest(unittest.TestCase):
+    def setUp(self):
+        self.bmc = echo_server()
+        lo, hi = free_range()
+        self.m = TunnelManager(lo, hi, "127.0.0.1", idle_seconds=60,
+                               target_port=self.bmc.getsockname()[1])
+
+    def tearDown(self):
+        self.m.close_all()
+        self.bmc.close()
+
+    def test_owner_isolated_and_close_owner(self):
+        t1, err1 = self.m.open("127.0.0.1", "127.0.0.1", owner_id=1, owner_name="u1")
+        t2, err2 = self.m.open("127.0.0.1", "127.0.0.1", owner_id=2, owner_name="u2")
+        self.assertTrue(t1, err1)
+        self.assertTrue(t2, err2)
+        self.assertNotEqual(t1.port, t2.port)
+        self.assertIs(self.m.get("127.0.0.1", "127.0.0.1", owner_id=1, owner_name="u1"), t1)
+        self.assertIsNone(self.m.get("127.0.0.1", "127.0.0.1", owner_id=3, owner_name="u3"))
+        self.assertEqual(self.m.close_owner(1), 1)
+        self.assertIsNone(self.m.get("127.0.0.1", "127.0.0.1", owner_id=1, owner_name="u1"))
+        self.assertIs(self.m.get("127.0.0.1", "127.0.0.1", owner_id=2, owner_name="u2"), t2)
+
 if __name__ == "__main__":
     unittest.main()

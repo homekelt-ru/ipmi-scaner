@@ -22,6 +22,9 @@ class WebConfig:
     port: int = 8623
     username: str = "admin"
     password: str = ""
+    # Доверять X-Forwarded-For/X-Forwarded-Proto от обратного прокси (только если панель
+    # действительно стоит за доверенным прокси: иначе IP можно подделать).
+    trust_proxy: bool = False
 
 
 @dataclass
@@ -139,6 +142,7 @@ _ENV = {
     "IPMI_WEB_PORT": ("web", "port", int),
     "IPMI_WEB_USERNAME": ("web", "username", str),
     "IPMI_WEB_PASSWORD": ("web", "password", str),
+    "IPMI_WEB_TRUST_PROXY": ("web", "trust_proxy", lambda s: s.strip().lower() in ("1", "true", "yes", "on")),
     "IPMI_DATABASE": (None, "database", str),
     "IPMI_BMC_USERNAME": ("bmc", "username", str),
     "IPMI_BMC_PASSWORD": ("bmc", "password", str),

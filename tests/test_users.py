@@ -7,6 +7,7 @@ import tempfile
 import threading
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest import mock
 from http.server import ThreadingHTTPServer
@@ -57,6 +58,33 @@ class UserStorageTest(unittest.TestCase):
         ok, msg = self.st.delete_user(uid)
         self.assertTrue(ok, msg)
         self.assertIsNone(self.st.get_user(uid))
+
+    def test_auth_cache_does_not_publish_after_user_change(self):
+        ok, msg, uid = self.st.create_user("race", "racepass1", "admin")
+        self.assertTrue(ok, msg)
+        started = threading.Event()
+        release = threading.Event()
+        calls = []
+        real_verify = verify_password
+
+        def slow_verify(password, stored):
+            calls.append(1)
+            if len(calls) == 1:
+                started.set()
+                release.wait(2)
+            return real_verify(password, stored)
+
+        with mock.patch("ipmi_scanner.storage.verify_password", side_effect=slow_verify):
+            result = {}
+            t = threading.Thread(target=lambda: result.setdefault("u", self.st.authenticate_user("race", "racepass1")))
+            t.start()
+            self.assertTrue(started.wait(2))
+            self.assertTrue(self.st.update_user(uid, password="newpass12")[0])
+            release.set()
+            t.join(3)
+        self.assertIsNone(result["u"])
+        self.assertIsNone(self.st.authenticate_user("race", "racepass1"))
+        self.assertIsNotNone(self.st.authenticate_user("race", "newpass12"))
 
     def test_last_admin_protection(self):
         ok, msg, aid = self.st.create_user("admin1", "admin1234", "admin")
@@ -298,8 +326,79 @@ class UserApiTest(unittest.TestCase):
         self.assertEqual(r1["message"], r2["message"])
         self.st.set_host_network("10.0.0.2", {"host_ip": "192.168.77.5"}, source="manual")
         st, r = self.user("POST", "/api/hostnet", {"ip": "10.0.0.1", "host_ip": "192.168.77.5"})
-        self.assertEqual(st, 400)
-        self.assertNotIn("10.0.0.2", r["message"])
+        self.assertEqual(st, 403)
+        self.assertNotIn("10.0.0.2", r.get("message", ""))
+
+    def test_more_user_forbidden_routes(self):
+        self.create_operator()
+        self.st.set_creds("10.0.0.1", "ADMIN", "pw")
+        for path, body in [
+            ("/api/media", {"ip": "10.0.0.2", "action": "status"}),
+            ("/api/uid", {"ip": "10.0.0.2", "action": "status"}),
+            ("/api/collect", {"ip": "10.0.0.2"}),
+            ("/api/resolve", {"ip": "10.0.0.2"}),
+            ("/api/resolve", {"all": True}),
+            ("/api/autoinstall", {"ip": "10.0.0.1", "confirm": True}),
+        ]:
+            self.assertEqual(self.user("POST", path, body)[0], 403, path)
+        self.assertEqual(self.user("GET", "/api/iso")[0], 403)
+        self.assertEqual(self.user("GET", "/api/iso?ip=10.0.0.2")[0], 403)
+        self.assertEqual(self.user("GET", "/api/switch_ports?id=1")[0], 403)
+        # файл ISO: upload/delete админу, пользователю 403
+        c = http.client.HTTPConnection("127.0.0.1", self.srv.server_port, timeout=10)
+        token = base64.b64encode(f"{self.USER}:{self.UPASS}".encode()).decode()
+        c.request("POST", "/api/iso/upload?name=x.iso", b"x", {
+            "Authorization": "Basic " + token, "Content-Type": "application/octet-stream"})
+        r = c.getresponse(); r.read(); c.close()
+        self.assertEqual(r.status, 403)
+        st, r = self.user("POST", "/api/iso/delete", {"name": "x.iso"})
+        self.assertEqual(st, 403)
+        # чужая страница консоли недоступна
+        launch = supermicro.ConsoleLaunch(token="T", cookie="SID=x", scheme="http")
+        with mock.patch.object(supermicro, "console_launch", return_value=launch):
+            st, r = self.user("POST", "/api/console", {"ip": "10.0.0.1", "action": "open"})
+            self.assertEqual(st, 200, r)
+        cid = r["id"]
+        self.create_operator_for("second2")
+        c = http.client.HTTPConnection("127.0.0.1", self.srv.server_port, timeout=10)
+        tok2 = base64.b64encode(b"second2:secondpass").decode()
+        c.request("GET", f"/console/{cid}", headers={"Authorization": "Basic " + tok2})
+        r = c.getresponse(); r.read(); c.close()
+        self.assertEqual(r.status, 404)
+        # при удалении сервера консоли/туннели закрываются
+        st, r = self.admin("POST", "/api/delete", {"ip": "10.0.0.1"})
+        self.assertEqual(st, 200, r)
+        self.assertIsNone(self.svc.consoles.get(cid))
+
+    def test_auth_rate_limit_counts_parallel_attempts(self):
+        calls = []
+
+        def slow_auth(username, password):
+            calls.append(username)
+            time.sleep(0.15)
+            return None
+
+        with mock.patch.object(self.st, "authenticate_user", side_effect=slow_auth):
+            def attempt(_):
+                c = http.client.HTTPConnection("127.0.0.1", self.srv.server_port, timeout=10)
+                tok = base64.b64encode(b"unknown:badpassword").decode()
+                c.request("GET", "/api/me", headers={"Authorization": "Basic " + tok})
+                r = c.getresponse(); r.read(); c.close()
+                return r.status
+            with ThreadPoolExecutor(max_workers=15) as ex:
+                statuses = list(ex.map(attempt, range(15)))
+        self.assertTrue(all(st == 401 for st in statuses))
+        self.assertLessEqual(len(calls), 10)
+        self.assertGreaterEqual(len(calls), 1)
+
+    def test_config_admin_with_empty_username(self):
+        old_user = self.cfg.web.username
+        try:
+            self.cfg.web.username = ""
+            st, me = self.req("GET", "/api/me", user="", password=self.APASS)
+            self.assertEqual((st, me["admin"]), (200, True))
+        finally:
+            self.cfg.web.username = old_user
 
     def test_config_admin_allows_demote_delete_db_admin(self):
         st, r = self.admin("POST", "/api/users", {

@@ -50,6 +50,10 @@ def verify_password(password: str, stored: str) -> bool:
         return False
 
 
+_AUTH_CACHE_TTL = 120.0
+_DUMMY_HASH = hash_password("dummy-password-for-timing")
+
+
 def norm_mac(mac: str | None) -> str | None:
     if not mac:
         return None
@@ -305,6 +309,9 @@ class Storage:
         d = os.path.dirname(os.path.abspath(path))
         os.makedirs(d, exist_ok=True)
         self._lock = threading.Lock()
+        self._auth_cache: dict[bytes, tuple[float, dict | None, int]] = {}
+        self._auth_salt = secrets.token_bytes(32)
+        self._users_gen = 0
         self.db = sqlite3.connect(path, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA)
@@ -484,11 +491,40 @@ class Storage:
             return dict(r) if r else None
 
     def authenticate_user(self, username: str, password: str) -> dict | None:
-        row = self.get_user(username=username)
-        if not row or not verify_password(password, row["password_hash"]):
-            return None
-        return {"id": row["id"], "username": row["username"], "role": row["role"],
-                "admin": row["role"] == "admin"}
+        uname = (username or "").strip()
+        key = hmac.new(self._auth_salt, f"{uname.lower()}\0{password}".encode("utf-8"),
+                       hashlib.sha256).digest()
+        for _ in range(2):
+            now = time.time()
+            with self._lock:
+                cached = self._auth_cache.get(key)
+                if cached and cached[0] > now and cached[2] == self._users_gen:
+                    hit = cached[1]
+                    return dict(hit) if hit else None
+                gen = self._users_gen
+                row = self.db.execute("SELECT * FROM users WHERE username=? COLLATE NOCASE",
+                                      (uname,)).fetchone()
+                if row:
+                    row = dict(row)
+            if row:
+                verified = verify_password(password, row["password_hash"])
+            else:
+                # Выравниваем время ответа для несуществующего логина.
+                verify_password(password, _DUMMY_HASH)
+                verified = False
+            hit = ({"id": row["id"], "username": row["username"], "role": row["role"],
+                    "admin": row["role"] == "admin"} if verified else None)
+            with self._lock:
+                if self._users_gen != gen:
+                    continue  # пользователя изменили во время проверки — повторяем
+                if len(self._auth_cache) > 1000:
+                    self._auth_cache = {k: v for k, v in self._auth_cache.items()
+                                        if v[0] > now and v[2] == self._users_gen}
+                    if len(self._auth_cache) > 1000:
+                        self._auth_cache.clear()
+                self._auth_cache[key] = (now + _AUTH_CACHE_TTL, hit, gen)
+                return dict(hit) if hit else None
+        return None
 
     def _valid_username(self, username: str) -> str | None:
         u = (username or "").strip()
@@ -548,11 +584,18 @@ class Storage:
             self.db.executemany("INSERT INTO user_hosts (user_id, ip) VALUES (?, ?)",
                                 [(uid, ip) for ip in targets])
             self.db.commit()
+            self._users_gen += 1
+            self._auth_cache.clear()
         return True, "Пользователь создан", uid
 
     def update_user(self, user_id: int, username: str | None = None, password: str | None = None,
                     role: str | None = None, servers=_UNSET,
                     config_admin: bool = False) -> tuple[bool, str]:
+        new_pw_hash = None
+        if password is not None and password != "":
+            if not self._valid_password(password):
+                return False, "Пароль: от 8 до 256 символов"
+            new_pw_hash = hash_password(password)
         with self._lock:
             row = self.db.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone()
             if not row:
@@ -567,10 +610,8 @@ class Storage:
                 if dup:
                     return False, "Пользователь с таким логином уже есть"
                 sets.append("username=?"); args.append(u)
-            if password is not None and password != "":
-                if not self._valid_password(password):
-                    return False, "Пароль: от 8 до 256 символов"
-                sets.append("password_hash=?"); args.append(hash_password(password))
+            if new_pw_hash is not None:
+                sets.append("password_hash=?"); args.append(new_pw_hash)
             if role is not None:
                 if role not in ("admin", "user"):
                     return False, "Роль: admin или user"
@@ -592,6 +633,8 @@ class Storage:
                 self.db.executemany("INSERT INTO user_hosts (user_id, ip) VALUES (?, ?)",
                                     [(user_id, ip) for ip in targets])
             self.db.commit()
+            self._users_gen += 1
+            self._auth_cache.clear()
         return True, "Сохранено"
 
     def delete_user(self, user_id: int, config_admin: bool = False) -> tuple[bool, str]:
@@ -606,6 +649,8 @@ class Storage:
             self.db.execute("DELETE FROM user_hosts WHERE user_id=?", (user_id,))
             self.db.execute("DELETE FROM users WHERE id=?", (user_id,))
             self.db.commit()
+            self._users_gen += 1
+            self._auth_cache.clear()
         return True, "Пользователь удалён"
 
     def user_hosts(self, user_id: int) -> list[str]:

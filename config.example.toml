@@ -21,6 +21,9 @@ listen = "127.0.0.1"
 port = 8623
 username = "admin"
 password = ""
+# Доверять X-Forwarded-For/X-Forwarded-Proto от доверенного обратного прокси.
+# Включайте только если панель действительно стоит за прокси: иначе IP можно подделать.
+trust_proxy = false
 
 [storage]
 database = "./data/ipmi.db"

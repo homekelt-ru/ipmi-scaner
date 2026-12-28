@@ -343,8 +343,8 @@
         <label class="f"><span>Имя хоста</span><input id="hnHost" type="text" placeholder="server1.local" autocomplete="off" spellcheck="false"></label>
       </div>
       <div class="dlg-actions">
-        <button id="hnSave">Сохранить сеть</button>
-        <button class="ghost" id="hnResolve" title="Определить MAC хостовых NIC через ARP, Redfish EthernetInterfaces или System LAN по IPMI (Supermicro)">Определить MAC</button>
+        <button id="hnSave" class="admin-only">Сохранить сеть</button>
+        <button class="ghost admin-only" id="hnResolve" title="Определить MAC хостовых NIC через ARP, Redfish EthernetInterfaces или System LAN по IPMI (Supermicro)">Определить MAC</button>
       </div>
       <div id="hnStatus" class="muted inline-msg"></div>
     </fieldset>

@@ -367,6 +367,7 @@ class ConsoleRelayTest(unittest.TestCase):
         st, data = self.post({"ip": "127.0.0.1", "action": "open"})
         sess = self.svc.consoles.find("127.0.0.1", "127.0.0.1")
         cookie = f"ipmi_console={sess.ticket}"
+        good_key = base64.b64encode(os.urandom(16)).decode()
         for path, origin, ck in [
             (f"/api/console/ws/{sess.id}", "http://panel.example", "ipmi_console=wrong"),
             (f"/api/console/ws/{sess.id}", "http://evil.example", cookie),
@@ -375,7 +376,7 @@ class ConsoleRelayTest(unittest.TestCase):
             c = http.client.HTTPConnection("127.0.0.1", self.web.server_port, timeout=5)
             hdrs = {
                 "Host": "panel.example", "Origin": origin, "Upgrade": "websocket",
-                "Connection": "Upgrade", "Sec-WebSocket-Key": "x", "Sec-WebSocket-Version": "13"}
+                "Connection": "Upgrade", "Sec-WebSocket-Key": good_key, "Sec-WebSocket-Version": "13"}
             if ck:
                 hdrs["Cookie"] = ck
             c.request("GET", path, headers=hdrs)
@@ -383,10 +384,15 @@ class ConsoleRelayTest(unittest.TestCase):
             r.read()
             c.close()
             self.assertEqual(r.status, 403)
-
-
-if __name__ == "__main__":
-    unittest.main()
+        # невалидный Sec-WebSocket-Key отклоняется до claim и не тратит ticket
+        c = http.client.HTTPConnection("127.0.0.1", self.web.server_port, timeout=5)
+        c.request("GET", f"/api/console/ws/{sess.id}", headers={
+            "Host": "panel.example", "Origin": "http://panel.example", "Upgrade": "websocket",
+            "Connection": "Upgrade", "Sec-WebSocket-Key": "x", "Sec-WebSocket-Version": "13",
+            "Cookie": cookie})
+        r = c.getresponse(); r.read(); c.close()
+        self.assertEqual(r.status, 400)
+        self.assertFalse(sess.claimed)
 
 
 class ConsoleSecurityAndLimitsTest(unittest.TestCase):
@@ -668,3 +674,7 @@ class ConsoleSessionManagerTest(unittest.TestCase):
             self.assertIsNotNone(mgr.get(sess.id))
         finally:
             mgr.close_all()
+
+
+if __name__ == "__main__":
+    unittest.main()
