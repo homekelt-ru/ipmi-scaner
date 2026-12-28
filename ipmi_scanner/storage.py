@@ -1,10 +1,14 @@
 """Хранилище результатов в SQLite."""
 from __future__ import annotations
 
+import base64
+import hashlib
+import hmac
 import ipaddress
 import json
 import os
 import re
+import secrets
 import sqlite3
 import threading
 import time
@@ -17,6 +21,33 @@ _HOSTNAME_RE = re.compile(
 
 SNMP_AUTH_PROTOS = ("MD5", "SHA", "SHA-224", "SHA-256", "SHA-384", "SHA-512")
 SNMP_PRIV_PROTOS = ("DES", "AES", "AES-192", "AES-256")
+
+_USERNAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.@-]{1,63}$")
+_PBKDF2_ITERATIONS = 200_000
+_UNSET = object()
+
+
+def hash_password(password: str) -> str:
+    salt = secrets.token_bytes(16)
+    dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, _PBKDF2_ITERATIONS)
+    return "pbkdf2_sha256${}${}${}".format(
+        _PBKDF2_ITERATIONS,
+        base64.b64encode(salt).decode("ascii"),
+        base64.b64encode(dk).decode("ascii"),
+    )
+
+
+def verify_password(password: str, stored: str) -> bool:
+    try:
+        algo, iters, salt_b64, hash_b64 = stored.split("$", 3)
+        if algo != "pbkdf2_sha256":
+            return False
+        salt = base64.b64decode(salt_b64)
+        expected = base64.b64decode(hash_b64)
+        dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, int(iters))
+        return hmac.compare_digest(dk, expected)
+    except (ValueError, TypeError):
+        return False
 
 
 def norm_mac(mac: str | None) -> str | None:
@@ -110,6 +141,20 @@ CREATE TABLE IF NOT EXISTS scans (
     new       INTEGER,
     error     TEXT
 );
+CREATE TABLE IF NOT EXISTS users (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    username      TEXT NOT NULL COLLATE NOCASE UNIQUE,
+    password_hash TEXT NOT NULL,
+    role          TEXT NOT NULL DEFAULT 'user',
+    created       REAL NOT NULL,
+    updated       REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS user_hosts (
+    user_id INTEGER NOT NULL,
+    ip      TEXT NOT NULL,
+    PRIMARY KEY (user_id, ip)
+);
+CREATE INDEX IF NOT EXISTS idx_user_hosts_ip ON user_hosts(ip);
 CREATE TABLE IF NOT EXISTS creds (
     ip        TEXT PRIMARY KEY,
     username  TEXT NOT NULL,
@@ -399,11 +444,176 @@ class Storage:
     def delete_host(self, ip: str) -> bool:
         with self._lock:
             self.db.execute("DELETE FROM creds WHERE ip=?", (ip,))
+            self.db.execute("DELETE FROM user_hosts WHERE ip=?", (ip,))
             self.db.execute("DELETE FROM host_addresses WHERE bmc_ip=?", (ip,))
             self.db.execute("DELETE FROM power_samples WHERE ip=?", (ip,))
             cur = self.db.execute("DELETE FROM hosts WHERE ip=?", (ip,))
             self.db.commit()
             return cur.rowcount > 0
+
+    # --- пользователи панели и назначение серверов ---
+
+    def _user_hosts_locked(self, user_id: int) -> list[str]:
+        rows = self.db.execute("SELECT ip FROM user_hosts WHERE user_id=?", (user_id,)).fetchall()
+        return sorted((r["ip"] for r in rows), key=_ip_key)
+
+    def users(self) -> list[dict]:
+        with self._lock:
+            rows = self.db.execute(
+                "SELECT id, username, role, created, updated FROM users ORDER BY username COLLATE NOCASE"
+            ).fetchall()
+            out = []
+            for r in rows:
+                d = dict(r)
+                d["servers"] = self._user_hosts_locked(d["id"])
+                out.append(d)
+            return out
+
+    def user_count(self) -> int:
+        with self._lock:
+            return int(self.db.execute("SELECT COUNT(*) FROM users").fetchone()[0])
+
+    def get_user(self, user_id: int | None = None, username: str | None = None) -> dict | None:
+        with self._lock:
+            if user_id is not None:
+                r = self.db.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone()
+            elif username is not None:
+                r = self.db.execute("SELECT * FROM users WHERE username=? COLLATE NOCASE", (username,)).fetchone()
+            else:
+                return None
+            return dict(r) if r else None
+
+    def authenticate_user(self, username: str, password: str) -> dict | None:
+        row = self.get_user(username=username)
+        if not row or not verify_password(password, row["password_hash"]):
+            return None
+        return {"id": row["id"], "username": row["username"], "role": row["role"],
+                "admin": row["role"] == "admin"}
+
+    def _valid_username(self, username: str) -> str | None:
+        u = (username or "").strip()
+        if not _USERNAME_RE.fullmatch(u):
+            return None
+        return u
+
+    def _valid_password(self, password: str | None) -> bool:
+        return isinstance(password, str) and 8 <= len(password) <= 256
+
+    def _normalize_servers_locked(self, ips) -> list[str]:
+        if ips is None:
+            return []
+        if not isinstance(ips, (list, tuple)):
+            raise ValueError("servers: нужен список IP")
+        clean: list[str] = []
+        for x in ips:
+            if not isinstance(x, str):
+                raise ValueError("servers: нужен список IP")
+            ip = x.strip()
+            if ip and ip not in clean:
+                clean.append(ip)
+        if clean:
+            marks = ",".join("?" for _ in clean)
+            known = {r["ip"] for r in self.db.execute(f"SELECT ip FROM hosts WHERE ip IN ({marks})", clean)}
+            missing = [ip for ip in clean if ip not in known]
+            if missing:
+                raise ValueError(f"Сервер не найден: {', '.join(missing[:5])}")
+        return sorted(clean, key=_ip_key)
+
+    def create_user(self, username: str, password: str, role: str = "user",
+                    servers=None) -> tuple[bool, str, int | None]:
+        u = self._valid_username(username)
+        if not u:
+            return False, "Логин: 2–64 символа, латиница, цифры, . _ @ -", None
+        if not self._valid_password(password):
+            return False, "Пароль: от 8 до 256 символов", None
+        if role not in ("admin", "user"):
+            return False, "Роль: admin или user", None
+        try:
+            pw_hash = hash_password(password)
+        except Exception:
+            return False, "Не удалось сохранить пароль", None
+        now = time.time()
+        with self._lock:
+            if self.db.execute("SELECT 1 FROM users WHERE username=? COLLATE NOCASE", (u,)).fetchone():
+                return False, "Пользователь с таким логином уже есть", None
+            try:
+                targets = self._normalize_servers_locked(servers)
+            except ValueError as e:
+                return False, str(e), None
+            cur = self.db.execute(
+                "INSERT INTO users (username, password_hash, role, created, updated) VALUES (?, ?, ?, ?, ?)",
+                (u, pw_hash, role, now, now),
+            )
+            uid = cur.lastrowid
+            self.db.executemany("INSERT INTO user_hosts (user_id, ip) VALUES (?, ?)",
+                                [(uid, ip) for ip in targets])
+            self.db.commit()
+        return True, "Пользователь создан", uid
+
+    def update_user(self, user_id: int, username: str | None = None, password: str | None = None,
+                    role: str | None = None, servers=_UNSET,
+                    config_admin: bool = False) -> tuple[bool, str]:
+        with self._lock:
+            row = self.db.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone()
+            if not row:
+                return False, "Пользователь не найден"
+            sets, args = [], []
+            if username is not None:
+                u = self._valid_username(username)
+                if not u:
+                    return False, "Логин: 2–64 символа, латиница, цифры, . _ @ -"
+                dup = self.db.execute("SELECT 1 FROM users WHERE username=? COLLATE NOCASE AND id != ?",
+                                      (u, user_id)).fetchone()
+                if dup:
+                    return False, "Пользователь с таким логином уже есть"
+                sets.append("username=?"); args.append(u)
+            if password is not None and password != "":
+                if not self._valid_password(password):
+                    return False, "Пароль: от 8 до 256 символов"
+                sets.append("password_hash=?"); args.append(hash_password(password))
+            if role is not None:
+                if role not in ("admin", "user"):
+                    return False, "Роль: admin или user"
+                if row["role"] == "admin" and role != "admin" and not config_admin:
+                    cnt = int(self.db.execute("SELECT COUNT(*) FROM users WHERE role='admin'").fetchone()[0])
+                    if cnt <= 1:
+                        return False, "Нельзя снять права администратора с последнего администратора"
+                sets.append("role=?"); args.append(role)
+            if servers is not _UNSET:
+                try:
+                    targets = self._normalize_servers_locked(servers)
+                except ValueError as e:
+                    return False, str(e)
+            if sets:
+                sets.append("updated=?"); args.append(time.time())
+                self.db.execute(f"UPDATE users SET {', '.join(sets)} WHERE id=?", (*args, user_id))
+            if servers is not _UNSET:
+                self.db.execute("DELETE FROM user_hosts WHERE user_id=?", (user_id,))
+                self.db.executemany("INSERT INTO user_hosts (user_id, ip) VALUES (?, ?)",
+                                    [(user_id, ip) for ip in targets])
+            self.db.commit()
+        return True, "Сохранено"
+
+    def delete_user(self, user_id: int, config_admin: bool = False) -> tuple[bool, str]:
+        with self._lock:
+            row = self.db.execute("SELECT role FROM users WHERE id=?", (user_id,)).fetchone()
+            if not row:
+                return False, "Пользователь не найден"
+            if row["role"] == "admin" and not config_admin:
+                cnt = int(self.db.execute("SELECT COUNT(*) FROM users WHERE role='admin'").fetchone()[0])
+                if cnt <= 1:
+                    return False, "Нельзя удалить последнего администратора"
+            self.db.execute("DELETE FROM user_hosts WHERE user_id=?", (user_id,))
+            self.db.execute("DELETE FROM users WHERE id=?", (user_id,))
+            self.db.commit()
+        return True, "Пользователь удалён"
+
+    def user_hosts(self, user_id: int) -> list[str]:
+        with self._lock:
+            return self._user_hosts_locked(user_id)
+
+    def set_user_hosts(self, user_id: int, ips) -> tuple[bool, str]:
+        return self.update_user(user_id, servers=ips)
 
     # --- сетевая адресация серверов (host IPv4) и MAC ---
 

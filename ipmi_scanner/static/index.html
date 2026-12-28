@@ -17,7 +17,7 @@
       </div>
     </div>
     <nav class="sidenav" aria-label="Разделы">
-      <button class="navbtn" data-page="overview">
+      <button class="navbtn admin-only" data-page="overview">
         <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
         <span>Обзор</span>
       </button>
@@ -29,15 +29,19 @@
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4v16M8 7h12M8 12h12M8 17h12"/></svg>
         <span>Стойки</span>
       </button>
-      <button class="navbtn" data-page="switches">
+      <button class="navbtn admin-only" data-page="switches">
         <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="2"/><circle cx="19" cy="6" r="2"/><circle cx="19" cy="18" r="2"/><path d="M7 11.2 17 6.8M7 12.8l10 4.4"/></svg>
         <span>Коммутаторы <span id="swNavCount" class="nav-badge" hidden></span></span>
       </button>
-      <button class="navbtn" data-page="iso" id="navIso">
+      <button class="navbtn admin-only" data-page="iso" id="navIso">
         <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.5"/></svg>
         <span>Образы ISO</span>
       </button>
-      <button class="navbtn" data-page="history">
+      <button class="navbtn admin-only" data-page="users">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 5.5a3.5 3.5 0 0 1 0 6.8M17.5 14.5a6 6 0 0 1 4 5.5"/></svg>
+        <span>Пользователи</span>
+      </button>
+      <button class="navbtn admin-only" data-page="history">
         <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
         <span>История</span>
       </button>
@@ -134,9 +138,9 @@
       <div class="page-head inventory-head">
         <div><h2>Серверы</h2><span class="muted resultcount" id="count" role="status"></span></div>
         <div class="scanrow">
-          <input type="text" id="targets" aria-label="Сети для сканирования" placeholder="Сети из конфигурации" autocomplete="off" spellcheck="false">
-          <button id="scanBtn"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 8V4h5m8 0h5v4M3 16v4h5m8 0h5v-4M2 12h20"/></svg>Сканировать</button>
-          <button class="ghost" id="collectAllBtn" title="Войти во все BMC с сохранёнными (или стандартными) логином и паролем — по одной попытке">Собрать данные</button>
+          <input class="admin-only" type="text" id="targets" aria-label="Сети для сканирования" placeholder="Сети из конфигурации" autocomplete="off" spellcheck="false">
+          <button class="admin-only" id="scanBtn"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 8V4h5m8 0h5v4M3 16v4h5m8 0h5v-4M2 12h20"/></svg>Сканировать</button>
+          <button class="ghost admin-only" id="collectAllBtn" title="Войти во все BMC с сохранёнными (или стандартными) логином и паролем — по одной попытке">Собрать данные</button>
           <button class="ghost" id="exportBtn" title="Скопировать список в CSV" aria-label="Скопировать список в CSV"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M16 5V3H3v13h2"/></svg>CSV</button>
         </div>
       </div>
@@ -236,6 +240,27 @@
       </section>
     </div>
 
+    <div id="pageUsers" class="page" hidden>
+      <div class="page-head">
+        <div>
+          <h2>Пользователи</h2>
+          <div class="page-sub">Учётные записи панели и назначенные им серверы. Создавать и изменять пользователей может только администратор.</div>
+        </div>
+        <div class="row">
+          <button id="userAddBtn">Добавить пользователя</button>
+        </div>
+      </div>
+      <section class="panel">
+        <div class="table-wrap">
+          <table class="sw-list" aria-label="Пользователи">
+            <thead><tr><th>Логин</th><th>Роль</th><th>Назначенные серверы</th><th>Создан</th><th></th></tr></thead>
+            <tbody id="userRows"><tr><td colspan="5" class="muted empty-cell">Загрузка…</td></tr></tbody>
+          </table>
+        </div>
+        <div id="userNote" class="muted panel-msg"></div>
+      </section>
+    </div>
+
     <!-- История -->
     <div id="pageHistory" class="page" hidden>
       <div class="page-head">
@@ -287,7 +312,7 @@
       <button data-tab="tabInfo" class="on">Обзор</button>
       <button data-tab="tabNet">Сеть и порты</button>
       <button data-tab="isoBox">Виртуальный CD</button>
-      <button data-tab="aiBox">Автоустановка</button>
+      <button data-tab="aiBox" data-admin-tab="1">Автоустановка</button>
       <button data-tab="tabAccess">Доступ</button>
     </div>
   </div>
@@ -489,5 +514,25 @@
 <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 <datalist id="rackList"></datalist>
 <script src="/static/app.js" defer></script>
+
+<dialog id="userDlg" aria-labelledby="userTitle">
+  <div class="dlg-head"><h2 id="userTitle">Добавить пользователя</h2><button type="button" class="ghost sm" id="userClose">Закрыть</button></div>
+  <form id="userForm" class="device-form">
+    <fieldset><legend>Учётная запись</legend>
+      <div class="grid">
+        <label class="f"><span>Логин</span><input id="userLogin" type="text" maxlength="64" placeholder="например, operator" autocomplete="off" spellcheck="false" required></label>
+        <label class="f"><span>Пароль</span><input id="userPass" type="password" maxlength="256" placeholder="минимум 8 символов" autocomplete="new-password"><small id="userPassHint">При редактировании оставьте пустым, чтобы не менять пароль</small></label>
+        <label class="f"><span>Роль</span><select id="userRole"><option value="user">Пользователь</option><option value="admin">Администратор</option></select></label>
+      </div>
+    </fieldset>
+    <fieldset><legend>Назначенные серверы</legend>
+      <div class="field-note" id="userServersNote">Пользователь увидит и сможет управлять только отмеченными серверами. Администратор видит все серверы.</div>
+      <label class="f"><span>Поиск сервера</span><input id="userServerQ" type="text" placeholder="IP или название" autocomplete="off" spellcheck="false"></label>
+      <div id="userServers" class="user-servers"></div>
+    </fieldset>
+    <div class="dlg-actions"><button type="submit" id="userSave">Сохранить</button><button type="button" class="ghost" id="userCancel">Отмена</button></div>
+    <div id="userMsg" class="bad inline-msg" role="status"></div>
+  </form>
+</dialog>
 </body>
 </html>

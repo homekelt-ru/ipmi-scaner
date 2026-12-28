@@ -815,3 +815,18 @@ fieldset legend, .section-label, .kpi .l { font-size: var(--small); letter-spaci
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+
+/* Пользователи панели */
+.user-servers {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  gap: 4px 12px;
+  max-height: 260px;
+  overflow: auto;
+  margin-top: 8px;
+  padding: 8px;
+  border: 1px solid var(--line, #d9dee8);
+  border-radius: 8px;
+}
+.user-servers .check { min-width: 0; }
+.user-servers .check span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

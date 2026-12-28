@@ -14,11 +14,14 @@ import time
 log = logging.getLogger(__name__)
 BUF = 64 * 1024
 MAX_LIFETIME = 8 * 3600  # даже при активности — не дольше 8 часов
+_ANY = object()
 
 
 class Tunnel:
-    def __init__(self, ip: str, client: str, port: int, sock: socket.socket):
+    def __init__(self, ip: str, client: str, port: int, sock: socket.socket,
+                 owner_id: int | None = None, owner_name: str = ""):
         self.ip, self.client, self.port, self.sock = ip, client, port, sock
+        self.owner_id, self.owner_name = owner_id, owner_name
         self.opened = self.last = time.time()
         self.active = 0
         self.closed = False
@@ -46,14 +49,16 @@ class TunnelManager:
         return 0 < self.port_min <= self.port_max <= 65535
 
     # --- управление ---
-    def open(self, ip: str, client: str) -> tuple[Tunnel | None, str]:
+    def open(self, ip: str, client: str, owner_id: int | None = None,
+             owner_name: str = "") -> tuple[Tunnel | None, str]:
         if not self.enabled:
             return None, "Туннели выключены (IPMI_TUNNEL_PORT_MIN / IPMI_TUNNEL_PORT_MAX)"
         with self._lock:
-            t = self._tunnels.get((ip, client))
-            if t and not t.closed:
-                t.last = time.time()
-                return t, ""
+            for t in self._tunnels.values():
+                if (not t.closed and t.ip == ip and t.client == client
+                        and t.owner_id == owner_id and t.owner_name == owner_name):
+                    t.last = time.time()
+                    return t, ""
             if len(self._tunnels) >= self.max_tunnels:
                 return None, f"Открыто максимум туннелей ({self.max_tunnels}) — закройте ненужные"
             used = {x.port for x in self._tunnels.values()}
@@ -68,21 +73,38 @@ class TunnelManager:
                 except OSError:
                     sock.close()
                     continue
-                t = Tunnel(ip, client, port, sock)
-                self._tunnels[(ip, client)] = t
+                t = Tunnel(ip, client, port, sock, owner_id=owner_id, owner_name=owner_name)
+                self._tunnels[(ip, client, owner_id, owner_name)] = t
                 threading.Thread(target=self._accept_loop, args=(t,), daemon=True).start()
                 log.info("Туннель %s: порт %d для %s", ip, port, client)
                 return t, ""
         return None, "Нет свободных портов в диапазоне туннелей"
 
-    def get(self, ip: str, client: str) -> Tunnel | None:
+    def get(self, ip: str, client: str, owner_id=_ANY, owner_name=_ANY) -> Tunnel | None:
         with self._lock:
-            t = self._tunnels.get((ip, client))
-            return t if t and not t.closed else None
+            for t in self._tunnels.values():
+                if (not t.closed and t.ip == ip and t.client == client
+                        and (owner_id is _ANY or t.owner_id == owner_id)
+                        and (owner_name is _ANY or t.owner_name == owner_name)):
+                    return t
+            return None
 
-    def close(self, ip: str, client: str | None = None) -> int:
+    def close(self, ip: str, client: str | None = None, owner_id=_ANY, owner_name=_ANY) -> int:
         with self._lock:
-            keys = [k for k in self._tunnels if k[0] == ip and (client is None or k[1] == client)]
+            keys = [k for k, t in self._tunnels.items()
+                    if t.ip == ip and (client is None or t.client == client)
+                    and (owner_id is _ANY or t.owner_id == owner_id)
+                    and (owner_name is _ANY or t.owner_name == owner_name)]
+            tunnels = [self._tunnels.pop(k) for k in keys]
+        for t in tunnels:
+            self._shutdown(t)
+        return len(tunnels)
+
+    def close_owner(self, owner_id: int | None) -> int:
+        if owner_id is None:
+            return 0
+        with self._lock:
+            keys = [k for k, t in self._tunnels.items() if t.owner_id == owner_id]
             tunnels = [self._tunnels.pop(k) for k in keys]
         for t in tunnels:
             self._shutdown(t)

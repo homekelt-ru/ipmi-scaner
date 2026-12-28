@@ -27,6 +27,7 @@ WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 BUF = 64 * 1024
 MAX_FRAME = 32 * 1024 * 1024
 MAX_LIFETIME = 8 * 3600
+_ANY = object()
 
 
 class WsError(Exception):
@@ -392,6 +393,8 @@ class ConsoleSession:
     client: str
     host: str
     launch: supermicro.ConsoleLaunch
+    owner_id: int | None = None
+    owner_name: str = ""
     created: float = field(default_factory=time.time)
     last: float = field(default_factory=time.time)
     claimed: bool = False
@@ -417,10 +420,12 @@ class ConsoleManager:
         threading.Thread(target=self._reaper, daemon=True).start()
 
     def open(self, host: str, user: str, password: str, client: str,
-             timeout: float = 20.0) -> tuple[ConsoleSession | None, str]:
+             timeout: float = 20.0, owner_id: int | None = None,
+             owner_name: str = "") -> tuple[ConsoleSession | None, str]:
         with self._lock:
             for s in self._sessions.values():
-                if not s.closed and s.host == host and s.client == client:
+                if (not s.closed and s.host == host and s.client == client
+                        and s.owner_id == owner_id and s.owner_name == owner_name):
                     if s.claimed:
                         return None, "Консоль уже открыта в другой вкладке — закройте её"
                     s.last = time.time()
@@ -446,7 +451,8 @@ class ConsoleManager:
                                  daemon=True).start()
                 return None, f"Открыто максимум консолей ({self.max_sessions}) — закройте ненужные"
             for s in self._sessions.values():
-                if not s.closed and s.host == host and s.client == client:
+                if (not s.closed and s.host == host and s.client == client
+                        and s.owner_id == owner_id and s.owner_name == owner_name):
                     if s.claimed:
                         threading.Thread(target=supermicro.console_logout, args=(host, launch),
                                          daemon=True).start()
@@ -459,12 +465,14 @@ class ConsoleManager:
             while sid in self._sessions:
                 sid = secrets.token_urlsafe(18)
             sess = ConsoleSession(id=sid, ticket=secrets.token_urlsafe(24), ip=host, client=client,
-                                  host=host, launch=launch)
+                                  host=host, launch=launch, owner_id=owner_id,
+                                  owner_name=owner_name)
             self._sessions[sid] = sess
             log.info("Консоль %s открыта для %s (сессия %s…)", host, client, sid[:6])
             return sess, ""
 
-    def get(self, sid: str, client: str | None = None, ticket: str | None = None) -> ConsoleSession | None:
+    def get(self, sid: str, client: str | None = None, ticket: str | None = None,
+            owner_id=_ANY, owner_name=_ANY) -> ConsoleSession | None:
         with self._lock:
             s = self._sessions.get(sid)
         if not s or s.closed:
@@ -473,9 +481,14 @@ class ConsoleManager:
             return None
         if ticket is not None and not secrets.compare_digest(s.ticket, ticket):
             return None
+        if owner_id is not _ANY and s.owner_id != owner_id:
+            return None
+        if owner_name is not _ANY and s.owner_name != owner_name:
+            return None
         return s
 
-    def claim(self, sid: str, client: str, ticket: str) -> ConsoleSession | None:
+    def claim(self, sid: str, client: str, ticket: str,
+              owner_id=_ANY, owner_name=_ANY) -> ConsoleSession | None:
         """Атомарно резервирует сессию под одно WebSocket-подключение (ticket одноразовый)."""
         with self._lock:
             s = self._sessions.get(sid)
@@ -483,16 +496,22 @@ class ConsoleManager:
                 return None
             if s.client != client or not ticket:
                 return None
+            if owner_id is not _ANY and s.owner_id != owner_id:
+                return None
+            if owner_name is not _ANY and s.owner_name != owner_name:
+                return None
             if not secrets.compare_digest(s.ticket, ticket):
                 return None
             s.claimed = True
             s.last = time.time()
             return s
 
-    def find(self, host: str, client: str) -> ConsoleSession | None:
+    def find(self, host: str, client: str, owner_id=_ANY, owner_name=_ANY) -> ConsoleSession | None:
         with self._lock:
             for s in self._sessions.values():
-                if not s.closed and s.host == host and s.client == client:
+                if (not s.closed and s.host == host and s.client == client
+                        and (owner_id is _ANY or s.owner_id == owner_id)
+                        and (owner_name is _ANY or s.owner_name == owner_name)):
                     return s
         return None
 
@@ -517,15 +536,22 @@ class ConsoleManager:
         session.last = time.time()
 
     def close(self, sid: str | None = None, client: str | None = None,
-              ip: str | None = None) -> int:
+              ip: str | None = None, owner_id=_ANY, owner_name=_ANY) -> int:
         with self._lock:
             keys = [k for k, s in self._sessions.items()
                     if (sid is None or k == sid) and (ip is None or s.ip == ip)
-                    and (client is None or s.client == client)]
+                    and (client is None or s.client == client)
+                    and (owner_id is _ANY or s.owner_id == owner_id)
+                    and (owner_name is _ANY or s.owner_name == owner_name)]
             sessions = [self._sessions.pop(k) for k in keys]
         for s in sessions:
             self._shutdown(s)
         return len(sessions)
+
+    def close_owner(self, owner_id: int | None) -> int:
+        if owner_id is None:
+            return 0
+        return self.close(owner_id=owner_id)
 
     def finish(self, session: ConsoleSession) -> None:
         with self._lock:

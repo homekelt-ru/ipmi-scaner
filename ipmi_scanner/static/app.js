@@ -10,6 +10,11 @@ let uidState, ctlBusy = false;
 let hosts = [], scans = [], sortKey = "ip", sortDir = 1, wasRunning = false;
 let switches = [], swPolling = [], swDefaults = {}, swArmed = null, swForm = null;
 let dragIp = null;
+let me = { username: "", role: "", admin: false };
+let users = [];
+let userEditId = null;
+let userSelected = new Set();
+let curPage = "servers";
 
 const ipNum = ip => ip.split(".").reduce((a, b) => a * 256 + +b, 0);
 
@@ -188,7 +193,7 @@ function render() {
       </td>
       <td class="timecell" data-label="Опрос" title="Впервые: ${esc(fmt(h.first_seen))}&#10;Последний ответ: ${esc(fmt(h.last_seen))}">${busy ? '<span class="spin"></span>сбор…' : esc(ago(h.last_seen)).replace(" назад", '<span class="ago-tail"> назад</span>')}</td>
       <td><div class="row host-actions">
-        <button class="del" data-ip="${esc(h.ip)}" aria-label="Удалить ${esc(h.ip)} из списка" title="Удалить из списка">${icon("M4 6h16M9 6V3h6v3m-9 0 1 15h10l1-15m-8 4v7m4-7v7")}</button>
+        ${me.admin ? `<button class="del" data-ip="${esc(h.ip)}" aria-label="Удалить ${esc(h.ip)} из списка" title="Удалить из списка">${icon("M4 6h16M9 6V3h6v3m-9 0 1 15h10l1-15m-8 4v7m4-7v7")}</button>` : ""}
         <button class="bmcbtn" data-ip="${esc(h.ip)}" aria-label="Открыть карточку ${esc(h.ip)}" title="Открыть карточку">${icon("m9 5 7 7-7 7")}</button>
       </div></td>
     </tr>`;
@@ -390,9 +395,38 @@ racksGrid.addEventListener("drop", e => {
 
 async function refresh() {
   const error = $("#refreshError");
+  const meResp = await api("/api/me").catch(() => null);
+  if (!meResp || typeof meResp.username !== "string" || !meResp.username) {
+    error.textContent = "Сессия недействительна — обновите страницу и войдите снова.";
+    error.hidden = false;
+    hosts = []; scans = []; switches = []; sensors = []; upsList = []; users = []; collecting = [];
+    if ($("#dlg").open) $("#dlg").close();
+    dlgIp = null;
+    if ($("#userDlg") && $("#userDlg").open) $("#userDlg").close();
+    render();
+    $("#status").textContent = "Нет доступа";
+    $("#status").title = "";
+    $("#status").className = "pill statuspill warn";
+    return;
+  }
+  const wasAdmin = !!me.admin;
+  if (meResp.username !== me.username || !!meResp.admin !== wasAdmin || meResp.role !== me.role) {
+    me = meResp;
+    applyRoleUi();
+    if (wasAdmin && !me.admin) {
+      users = [];
+      if (curTab === "aiBox") showTab("tabInfo");
+      if (ADMIN_PAGES.includes(curPage)) setPage("servers");
+      if ($("#userDlg") && $("#userDlg").open) $("#userDlg").close();
+    }
+  }
+  const admin = !!me.admin;
   const [st, h, sc, sw, sn, power] = await Promise.all([
-    api("/api/status"), api("/api/hosts"), api("/api/scans"), api("/api/switches"),
-    api("/api/sensors").catch(() => null), api("/api/ups").catch(() => null)
+    api("/api/status"), api("/api/hosts"),
+    admin ? api("/api/scans") : Promise.resolve([]),
+    admin ? api("/api/switches") : Promise.resolve({ switches: [], defaults: {} }),
+    admin ? api("/api/sensors").catch(() => null) : Promise.resolve(null),
+    admin ? api("/api/ups").catch(() => null) : Promise.resolve(null)
   ]).catch(() => []);
   if (!Array.isArray(st?.collecting) || !Array.isArray(h) || !Array.isArray(sc) || !Array.isArray(sw?.switches)) {
     if (error.hidden) error.textContent = "Не удалось обновить панель. Данные могут быть устаревшими. Повторяем автоматически.";
@@ -404,6 +438,11 @@ async function refresh() {
   }
   error.hidden = true;
   hosts = h;
+  if (dlgIp && !hosts.some(x => x.ip === dlgIp)) {
+    $("#dlg").close();
+    dlgIp = null;
+    toast("Сервер больше недоступен", true);
+  }
   scans = sc;
   if (collecting.length && !st.collecting.length) refreshEnergy();
   collecting = st.collecting || []; defaultCreds = !!st.default_creds;
@@ -422,12 +461,14 @@ async function refresh() {
     upsDefaults = power.defaults || {};
   }
   render();
-  renderOverview();
-  renderClimate(sensorsLoaded);
-  renderUps(upsLoaded);
+  if (admin) {
+    renderOverview();
+    renderClimate(sensorsLoaded);
+    renderUps(upsLoaded);
+    renderSwitches();
+    renderHistory();
+  }
   renderRacks();
-  renderSwitches();
-  renderHistory();
   renderDlg();
   const r = st.running;
   ["#scanBtn", "#ovScanBtn"].forEach(id => { const b = $(id); if (b) b.disabled = !!r; });
@@ -539,10 +580,12 @@ function renderDlg() {
   const h = hosts.find(x => x.ip === dlgIp); if (!h) return;
   const canVm = h.has_creds || defaultCreds;
   document.querySelectorAll(".tabs button").forEach(b => {
+    const adminTab = b.dataset.adminTab === "1";
+    if (adminTab) b.hidden = !me.admin;
     if (["tabInfo", "tabNet", "tabAccess"].includes(b.dataset.tab)) b.disabled = false;
-    else b.disabled = !canVm;
+    else b.disabled = !canVm || (adminTab && !me.admin);
   });
-  if (!canVm && ["isoBox", "aiBox"].includes(curTab)) showTab("tabInfo");
+  if ((!canVm || (!me.admin && curTab === "aiBox")) && ["isoBox", "aiBox"].includes(curTab)) showTab("tabInfo");
   const vendor = vendorOf(h), model = modelOf(h);
   $("#dlgTitle").textContent = h.name || ("BMC " + h.ip);
   const sub = [];
@@ -624,6 +667,7 @@ function tabKeys(event) {
   tabs[next].focus();
 }
 function showTab(id) {
+  if (id === "aiBox" && !me.admin) id = "tabInfo";
   curTab = id;
   document.querySelectorAll(".tabs button").forEach(b => selectTab(b, $("#" + b.dataset.tab), b.dataset.tab === id));
   $("#dlg").scrollTop = 0;
@@ -1330,9 +1374,11 @@ async function openSwPorts(id) {
 $("#swDlgClose").onclick = () => $("#swDlg").close();
 
 // --- навигация по разделам ---
-const PAGES = ["overview", "servers", "racks", "switches", "iso", "history"];
+const PAGES = ["overview", "servers", "racks", "switches", "iso", "history", "users"];
+const ADMIN_PAGES = ["overview", "switches", "iso", "history", "users"];
 function setPage(page) {
-  if (!PAGES.includes(page)) page = "servers";
+  if (!PAGES.includes(page) || (!me.admin && ADMIN_PAGES.includes(page))) page = "servers";
+  curPage = page;
   document.querySelectorAll(".navbtn").forEach(b => {
     const current = b.dataset.page === page;
     b.classList.toggle("on", current);
@@ -1342,13 +1388,160 @@ function setPage(page) {
   PAGES.forEach(p => { const el = $("#page" + p[0].toUpperCase() + p.slice(1)); if (el) el.hidden = p !== page; });
   try { localStorage.setItem("ipmi_page", page); } catch { }
 }
-document.querySelectorAll(".navbtn").forEach(b => b.onclick = () => setPage(b.dataset.page));
-try { const p = localStorage.getItem("ipmi_page"); if (p && PAGES.includes(p)) setPage(p); } catch { }
+document.querySelectorAll(".navbtn").forEach(b => b.onclick = () => {
+  setPage(b.dataset.page);
+  if (b.dataset.page === "users" && me.admin) loadUsers();
+});
 
 document.querySelectorAll(".inline-msg, .panel-msg, .sw-msg, #ctlMsg, #aiMsg").forEach(el => el.setAttribute("role", "status"));
 document.querySelectorAll(".table-wrap").forEach(el => el.tabIndex = 0);
-refresh();
-refreshEnergy();
-refreshIsoLib();
-setInterval(refresh, 4000);
-setInterval(refreshEnergy, 60000);
+function applyRoleUi() {
+  document.querySelectorAll(".admin-only").forEach(el => { el.hidden = !me.admin; });
+}
+
+async function loadMe() {
+  const r = await api("/api/me").catch(() => null);
+  if (r && typeof r.username === "string") me = r;
+  else me = { username: "", role: "user", admin: false };
+}
+
+async function boot() {
+  await loadMe();
+  applyRoleUi();
+  try {
+    const p = localStorage.getItem("ipmi_page");
+    if (p && PAGES.includes(p)) setPage(p);
+    else setPage(me.admin ? "overview" : "servers");
+  } catch { setPage(me.admin ? "overview" : "servers"); }
+  await refresh();
+  refreshEnergy();
+  if (me.admin) {
+    refreshIsoLib();
+    if (!$("#pageUsers").hidden) loadUsers();
+  }
+  if (curTab === "aiBox" && !me.admin) showTab("tabInfo");
+  setInterval(refresh, 4000);
+  setInterval(refreshEnergy, 60000);
+}
+
+// --- пользователи (только администратор) ---
+const roleLabel = r => r === "admin" ? "Администратор" : "Пользователь";
+function renderUsers() {
+  const tbody = $("#userRows");
+  if (!tbody) return;
+  if (!users.length) {
+    setHtml(tbody, '<tr><td colspan="5" class="muted empty-cell">Пользователей пока нет — нажмите «Добавить пользователя».</td></tr>');
+    return;
+  }
+  setHtml(tbody, users.map(u => {
+    const names = (u.servers || []).map(ip => {
+      const h = hosts.find(x => x.ip === ip);
+      return h ? `${h.name || ip} (${ip})` : ip;
+    });
+    const serverText = u.role === "admin" ? "Все серверы (администратор)" :
+      (names.length ? names.join(", ") : "Серверы не назначены");
+    return `<tr data-user-id="${u.id}">
+      <td><b>${esc(u.username)}</b></td>
+      <td><span class="pill ${u.role === "admin" ? "warn" : ""}">${esc(roleLabel(u.role))}</span></td>
+      <td class="wrapc">${esc(serverText)}</td>
+      <td>${esc(fmtShort(u.created))}</td>
+      <td><div class="row host-actions">
+        <button class="ghost sm" data-user-edit="${u.id}" title="Изменить">Изменить</button>
+        <button class="del" data-user-del="${u.id}" aria-label="Удалить пользователя ${esc(u.username)}" title="Удалить">${icon("M4 6h16M9 6V3h6v3m-9 0 1 15h10l1-15m-8 4v7m4-7v7")}</button>
+      </div></td>
+    </tr>`;
+  }).join(""));
+}
+async function loadUsers() {
+  if (!me.admin) return;
+  const r = await api("/api/users").catch(() => null);
+  if (!r || !r.ok) {
+    setHtml($("#userRows"), `<tr><td colspan="5" class="muted empty-cell">${esc(r?.error || r?.message || "Не удалось загрузить пользователей")}</td></tr>`);
+    return;
+  }
+  users = r.users || [];
+  $("#userNote").textContent = r.config_admin
+    ? `Администратор из конфигурации панели: ${r.config_admin} (всегда имеет полный доступ, пароль задаётся в web.password).`
+    : "Пароль панели не задан (web.password): панель работает в локальном открытом режиме.";
+  renderUsers();
+}
+function renderUserServers(q = "") {
+  const box = $("#userServers");
+  if (!box) return;
+  const needle = q.trim().toLowerCase();
+  const rows = hosts.filter(h => !needle ||
+    `${h.ip} ${h.name || ""} ${h.rack || ""} ${h.vendor || ""} ${h.product || ""}`.toLowerCase().includes(needle));
+  if (!hosts.length) {
+    setHtml(box, '<div class="muted">Серверов в базе пока нет; их можно назначить позже.</div>');
+    return;
+  }
+  if (!rows.length) {
+    setHtml(box, '<div class="muted">Серверы не найдены.</div>');
+    return;
+  }
+  setHtml(box, rows.map(h => `<label class="check">
+    <input type="checkbox" value="${esc(h.ip)}" ${userSelected.has(h.ip) ? "checked" : ""}>
+    <span>${esc(h.name || h.ip)} <span class="muted mono">${esc(h.ip)}</span></span>
+  </label>`).join(""));
+}
+function openUserDlg(id = null) {
+  if (!me.admin) return;
+  const u = id == null ? null : users.find(x => x.id === id);
+  userEditId = u ? u.id : null;
+  $("#userTitle").textContent = u ? `Пользователь ${u.username}` : "Добавить пользователя";
+  $("#userLogin").value = u ? u.username : "";
+  $("#userPass").value = "";
+  $("#userPass").placeholder = u ? "оставьте пустым — не менять" : "минимум 8 символов";
+  $("#userPassHint").textContent = u ? "Оставьте пустым, чтобы не менять пароль" : "Минимум 8 символов";
+  $("#userRole").value = u ? u.role : "user";
+  $("#userServerQ").value = "";
+  $("#userMsg").textContent = "";
+  userSelected = new Set(u ? (u.servers || []) : []);
+  renderUserServers();
+  $("#userDlg").showModal();
+  $("#userLogin").focus();
+}
+$("#userAddBtn").onclick = () => openUserDlg(null);
+$("#userClose").onclick = () => $("#userDlg").close();
+$("#userCancel").onclick = () => $("#userDlg").close();
+$("#userServers").addEventListener("change", e => {
+  const cb = e.target.closest("input[type=checkbox]");
+  if (!cb) return;
+  if (cb.checked) userSelected.add(cb.value);
+  else userSelected.delete(cb.value);
+});
+$("#userServerQ").addEventListener("input", e => renderUserServers(e.target.value));
+$("#userRows").addEventListener("click", async e => {
+  const edit = e.target.closest("[data-user-edit]");
+  if (edit) { openUserDlg(+edit.dataset.userEdit); return; }
+  const del = e.target.closest("[data-user-del]");
+  if (!del) return;
+  const u = users.find(x => x.id === +del.dataset.userDel);
+  if (!u) return;
+  if (!await askConfirm(`Удалить пользователя ${u.username}?`, "Удалить")) return;
+  const r = await api("/api/users/delete", { id: u.id });
+  if (!r.ok) { toast(r.message || r.error || "Не удалось удалить пользователя", true); return; }
+  toast("Пользователь удалён");
+  await loadUsers();
+});
+$("#userForm").addEventListener("submit", async e => {
+  e.preventDefault();
+  const msg = $("#userMsg");
+  msg.textContent = "";
+  const username = $("#userLogin").value.trim();
+  const password = $("#userPass").value;
+  const role = $("#userRole").value;
+  const servers = [...userSelected];
+  if (!username) { msg.textContent = "Укажите логин"; return; }
+  if (!userEditId && password.length < 8) { msg.textContent = "Пароль: минимум 8 символов"; return; }
+  const body = { username, password, role, servers };
+  let r;
+  if (userEditId == null) r = await api("/api/users", body);
+  else r = await api("/api/users/update", { id: userEditId, ...body });
+  if (!r.ok) { msg.textContent = r.message || r.error || "Ошибка"; return; }
+  $("#userDlg").close();
+  toast(userEditId == null ? "Пользователь создан" : "Пользователь сохранён");
+  await loadUsers();
+});
+
+boot();

@@ -43,19 +43,73 @@ def make_handler(cfg: Config, storage: Storage, service: ScanService):
             log.debug("%s %s", self.address_string(), fmt % args)
 
         # --- helpers ---
-        def _authorized(self) -> bool:
+        def _resolve_user(self) -> dict | None:
             if not cfg.web.password:
-                return True
+                # Прежний режим без пароля: локальный администратор (изменения вне
+                # loopback блокирует _open_ok), чтобы не сломать существующие установки.
+                return {"id": None, "username": cfg.web.username, "role": "admin", "admin": True}
             h = self.headers.get("Authorization", "")
             if not h.startswith("Basic "):
-                return False
+                return None
             try:
                 user, _, pwd = base64.b64decode(h[6:]).decode().partition(":")
             except Exception:
+                return None
+            if cfg.web.username and cfg.web.password:
+                ok_user = hmac.compare_digest(user.encode(), cfg.web.username.encode())
+                ok_pwd = hmac.compare_digest(pwd.encode(), cfg.web.password.encode())
+                if ok_user and ok_pwd:
+                    return {"id": None, "username": cfg.web.username, "role": "admin", "admin": True}
+            db_user = storage.authenticate_user(user, pwd)
+            return db_user
+
+        def _authorized(self) -> bool:
+            self.user = self._resolve_user()
+            return self.user is not None
+
+        def _is_admin(self) -> bool:
+            return bool(getattr(self, "user", None) and self.user.get("admin"))
+
+        def _require_admin(self) -> bool:
+            if self._is_admin():
+                return True
+            self._json({"ok": False, "error": "Недостаточно прав: требуется администратор"}, 403)
+            return False
+
+        def _allowed_ips(self) -> set[str] | None:
+            if self._is_admin():
+                return None
+            uid = (self.user or {}).get("id")
+            return set(storage.user_hosts(uid)) if uid is not None else set()
+
+        def _host_access(self, ip: str) -> bool:
+            if not self._is_admin():
+                allowed = self._allowed_ips()
+                if allowed is None or ip not in allowed or not storage.host_exists(ip):
+                    self._json({"ok": False, "message": "Сервер не найден или не назначен"}, 403)
+                    return False
+                return True
+            if not storage.host_exists(ip):
+                self._json({"ok": False, "message": "Хост не найден"}, 404)
                 return False
-            ok_user = hmac.compare_digest(user.encode(), cfg.web.username.encode())
-            ok_pwd = hmac.compare_digest(pwd.encode(), cfg.web.password.encode())
-            return ok_user and ok_pwd
+            return True
+
+        def _has_config_admin(self) -> bool:
+            return bool(cfg.web.password and cfg.web.username)
+
+        def _owner_key(self) -> tuple[int | None, str]:
+            u = self.user or {}
+            return u.get("id"), u.get("username", "")
+
+        def _console_access_ok(self, sess) -> bool:
+            if sess.owner_id is None:
+                return True
+            u = storage.get_user(sess.owner_id)
+            if not u:
+                return False
+            if u["role"] == "admin":
+                return True
+            return sess.ip in set(storage.user_hosts(sess.owner_id))
 
         def _send(self, status: int, body: bytes, ctype: str, headers: dict | None = None) -> None:
             self.send_response(status)
@@ -163,6 +217,8 @@ def make_handler(cfg: Config, storage: Storage, service: ScanService):
 
         def _creds(self, body: dict) -> None:
             ip = str(body.get("ip", ""))
+            if not self._host_access(ip):
+                return
             if body.get("clear"):
                 storage.delete_creds(ip)
                 self._json({"ok": True})
@@ -177,8 +233,7 @@ def make_handler(cfg: Config, storage: Storage, service: ScanService):
 
         def _media(self, body: dict) -> None:
             ip, op = str(body.get("ip", "")), body.get("action")
-            if not storage.host_exists(ip):
-                self._json({"ok": False, "message": "Хост не найден"}, 404)
+            if not self._host_access(ip):
                 return
             if op not in ("status", "insert", "eject", "boot_cd"):
                 self._json({"ok": False, "message": "action: status | insert | eject | boot_cd"}, 400)
@@ -206,8 +261,7 @@ def make_handler(cfg: Config, storage: Storage, service: ScanService):
 
         def _power(self, body: dict) -> None:
             ip, action = str(body.get("ip", "")), body.get("action")
-            if not storage.host_exists(ip):
-                self._json({"ok": False, "message": "Хост не найден"}, 404)
+            if not self._host_access(ip):
                 return
             if action not in ("on", "off", "hard_off", "reset"):
                 self._json({"ok": False, "message": "action: on | off | hard_off | reset"}, 400)
@@ -219,8 +273,7 @@ def make_handler(cfg: Config, storage: Storage, service: ScanService):
 
         def _uid(self, body: dict) -> None:
             ip, action = str(body.get("ip", "")), body.get("action") or "status"
-            if not storage.host_exists(ip):
-                self._json({"ok": False, "message": "Хост не найден"}, 404)
+            if not self._host_access(ip):
                 return
             if action not in ("status", "on", "off"):
                 self._json({"ok": False, "message": "action: status | on | off"}, 400)
@@ -231,9 +284,10 @@ def make_handler(cfg: Config, storage: Storage, service: ScanService):
                         "uid": res.get("uid")}, 200 if ok else 502)
 
         def _autoinstall(self, body: dict) -> None:
+            if not self._require_admin():
+                return
             ip = str(body.get("ip", ""))
-            if not storage.host_exists(ip):
-                self._json({"ok": False, "message": "Хост не найден"}, 404)
+            if not self._host_access(ip):
                 return
             if not cfg.iso.dir:
                 self._json({"ok": False, "message": "Библиотека образов выключена (IPMI_ISO_DIR)"}, 400)
@@ -259,21 +313,21 @@ def make_handler(cfg: Config, storage: Storage, service: ScanService):
         def _tunnel(self, body: dict) -> None:
             """Временный туннель до веб-интерфейса BMC: ссылка https://<адрес панели>:<порт>/ только для этого клиента."""
             ip, op = str(body.get("ip", "")), body.get("action")
-            if not storage.host_exists(ip):
-                self._json({"ok": False, "message": "Хост не найден"}, 404)
+            if not self._host_access(ip):
                 return
             if op not in ("open", "close", "status"):
                 self._json({"ok": False, "message": "action: open | close | status"}, 400)
                 return
             client = self.client_address[0]
+            owner_id, owner_name = self._owner_key()
             if op == "close":
-                n = service.tunnels.close(ip, client)
+                n = service.tunnels.close(ip, client, owner_id=owner_id, owner_name=owner_name)
                 self._json({"ok": True, "message": "Туннель закрыт" if n else "Туннель не был открыт"})
                 return
             if op == "status":
-                t = service.tunnels.get(ip, client)
+                t = service.tunnels.get(ip, client, owner_id, owner_name)
             else:
-                t, err = service.tunnels.open(ip, client)
+                t, err = service.tunnels.open(ip, client, owner_id=owner_id, owner_name=owner_name)
                 if not t:
                     self._json({"ok": False, "message": err}, 409)
                     return
@@ -288,22 +342,91 @@ def make_handler(cfg: Config, storage: Storage, service: ScanService):
                         "expires": info["expires"], "idle_minutes": service.tunnels.idle / 60,
                         "message": f"Туннель открыт на порту {t.port} (закроется после {service.tunnels.idle / 60:g} мин простоя)"})
 
+        def _users_list(self) -> None:
+            if not self._require_admin():
+                return
+            self._json({"ok": True, "users": storage.users(),
+                        "config_admin": cfg.web.username if cfg.web.password else ""})
+
+        def _reserved_login(self, username: str) -> bool:
+            u = username.strip().lower()
+            return bool(cfg.web.username and u == cfg.web.username.lower())
+
+        def _users_create(self, body: dict) -> None:
+            if not self._require_admin():
+                return
+            username = body.get("username", "")
+            password = body.get("password", "")
+            role = body.get("role", "user")
+            if not isinstance(username, str) or not isinstance(password, str) or not isinstance(role, str):
+                self._json({"ok": False, "message": "Некорректные поля пользователя"}, 400)
+                return
+            if self._reserved_login(username):
+                self._json({"ok": False, "message": "Логин занят администратором панели"}, 400)
+                return
+            servers = body.get("servers", [])
+            ok, msg, uid = storage.create_user(username, password, role, servers)
+            self._json({"ok": ok, "message": msg, "id": uid}, 200 if ok else 400)
+
+        def _users_update(self, body: dict) -> None:
+            if not self._require_admin():
+                return
+            try:
+                uid = int(body.get("id"))
+            except (TypeError, ValueError):
+                self._json({"ok": False, "message": "Некорректный id"}, 400)
+                return
+            row = storage.get_user(uid)
+            if not row:
+                self._json({"ok": False, "message": "Пользователь не найден"}, 404)
+                return
+            username = body.get("username") if isinstance(body.get("username"), str) else None
+            password = body.get("password") if isinstance(body.get("password"), str) else None
+            role = body.get("role") if isinstance(body.get("role"), str) else None
+            if username is not None and username.strip().lower() != row["username"].lower() \
+                    and self._reserved_login(username):
+                self._json({"ok": False, "message": "Логин занят администратором панели"}, 400)
+                return
+            kwargs = {}
+            if "servers" in body:
+                kwargs["servers"] = body.get("servers")
+            ok, msg = storage.update_user(uid, username=username, password=password, role=role,
+                                          config_admin=self._has_config_admin(), **kwargs)
+            if ok:
+                service.consoles.close_owner(uid)
+                service.tunnels.close_owner(uid)
+            self._json({"ok": ok, "message": msg}, 200 if ok else 400)
+
+        def _users_delete(self, body: dict) -> None:
+            if not self._require_admin():
+                return
+            try:
+                uid = int(body.get("id"))
+            except (TypeError, ValueError):
+                self._json({"ok": False, "message": "Некорректный id"}, 400)
+                return
+            ok, msg = storage.delete_user(uid, config_admin=self._has_config_admin())
+            if ok:
+                service.consoles.close_owner(uid)
+                service.tunnels.close_owner(uid)
+            self._json({"ok": ok, "message": msg}, 200 if ok else 400)
+
         def _console(self, body: dict) -> None:
             """HTML5-консоль Supermicro: сессия + ссылка на страницу панели, без портов и туннеля."""
             ip, op = str(body.get("ip", "")), body.get("action") or "open"
-            if not storage.host_exists(ip):
-                self._json({"ok": False, "message": "Хост не найден"}, 404)
+            if not self._host_access(ip):
                 return
             if op not in ("open", "close", "status"):
                 self._json({"ok": False, "message": "action: open | close | status"}, 400)
                 return
             client = self.client_address[0]
+            owner_id, owner_name = self._owner_key()
             if op == "close":
-                n = service.consoles.close(ip=ip, client=client)
+                n = service.consoles.close(ip=ip, client=client, owner_id=owner_id, owner_name=owner_name)
                 self._json({"ok": True, "message": "Консоль закрыта" if n else "Консоль не была открыта"})
                 return
             if op == "status":
-                sess = service.consoles.find(ip, client)
+                sess = service.consoles.find(ip, client, owner_id=owner_id, owner_name=owner_name)
                 if not sess:
                     self._json({"ok": True, "open": False})
                     return
@@ -312,7 +435,8 @@ def make_handler(cfg: Config, storage: Storage, service: ScanService):
                 if not creds or not creds[0]:
                     self._json({"ok": False, "message": "Укажите логин и пароль BMC на вкладке «Доступ»"}, 409)
                     return
-                sess, err = service.consoles.open(ip, creds[0], creds[1] or "", client)
+                sess, err = service.consoles.open(ip, creds[0], creds[1] or "", client,
+                                                  owner_id=owner_id, owner_name=owner_name)
                 if not sess:
                     self._json({"ok": False, "message": err}, 502)
                     return
@@ -322,8 +446,14 @@ def make_handler(cfg: Config, storage: Storage, service: ScanService):
                         "message": f"Консоль готова (закроется после {service.consoles.idle / 60:g} мин простоя)"})
 
         def _console_page(self, sid: str) -> None:
-            sess = service.consoles.get(sid, client=self.client_address[0])
+            owner_id, owner_name = self._owner_key()
+            sess = service.consoles.get(sid, client=self.client_address[0],
+                                         owner_id=owner_id, owner_name=owner_name)
             if not sess:
+                self._json({"error": "not found"}, 404)
+                return
+            if not self._console_access_ok(sess):
+                service.consoles.finish(sess)
                 self._json({"error": "not found"}, 404)
                 return
             page = (STATIC_DIR / "console" / "console.html").read_text(encoding="utf-8")
@@ -350,6 +480,10 @@ def make_handler(cfg: Config, storage: Storage, service: ScanService):
                 return
             sess = service.consoles.claim(sid, self.client_address[0], ticket)
             if not sess:
+                self._json({"error": "console session not found or already open"}, 403)
+                return
+            if not self._console_access_ok(sess):
+                service.consoles.finish(sess)
                 self._json({"error": "console session not found or already open"}, 403)
                 return
             if self.headers.get("Upgrade", "").lower() != "websocket" \
@@ -401,6 +535,8 @@ def make_handler(cfg: Config, storage: Storage, service: ScanService):
 
         def _collect(self, body: dict) -> None:
             if body.get("all"):
+                if not self._require_admin():
+                    return
                 ips = [h["ip"] for h in storage.hosts()
                        if h["online"] and (h["has_creds"] or service.has_default_creds())]
                 if not ips:
@@ -408,8 +544,7 @@ def make_handler(cfg: Config, storage: Storage, service: ScanService):
                     return
             else:
                 ip = str(body.get("ip", ""))
-                if not storage.host_exists(ip):
-                    self._json({"ok": False, "message": "Хост не найден"}, 404)
+                if not self._host_access(ip):
                     return
                 ips = [ip]
             ok, msg = service.collect_async(ips)
@@ -444,14 +579,37 @@ def make_handler(cfg: Config, storage: Storage, service: ScanService):
                         self._json({"error": "not found"}, 404)
                     else:
                         self._send(200, f.read_bytes(), ctype)
+            elif path == "/api/me":
+                u = self.user or {}
+                self._json({"username": u.get("username", ""), "role": u.get("role", ""),
+                            "admin": bool(u.get("admin"))})
+            elif path == "/api/users":
+                self._users_list()
             elif path == "/api/hosts":
-                self._json(storage.hosts())
+                hosts = [dict(h) for h in storage.hosts()]
+                allowed = self._allowed_ips()
+                if allowed is not None:
+                    for h in hosts:
+                        h.pop("links", None)
+                    hosts = [h for h in hosts if h["ip"] in allowed]
+                self._json(hosts)
             elif path == "/api/scans":
+                if not self._require_admin():
+                    return
                 self._json(storage.scans())
             elif path == "/api/energy":
-                self._json(storage.power_energy())
+                allowed = self._allowed_ips()
+                self._json(storage.power_energy(ips=None if allowed is None else sorted(allowed)))
             elif path == "/api/iso":
                 ip = parse_qs(urlparse(self.path).query).get("ip", [None])[0]
+                if not self._is_admin():
+                    if not ip:
+                        self._json({"ok": False, "error": "Недостаточно прав"}, 403)
+                        return
+                    allowed = self._allowed_ips()
+                    if allowed is not None and ip not in allowed:
+                        self._json({"ok": False, "error": "Сервер не назначен пользователю"}, 403)
+                        return
                 files = isoserver.list_files(cfg.iso.dir) if cfg.iso.dir else []
                 files = [f for f in files if not f["name"].startswith(autoinstall.PREFIX)]  # собранные образы скрыты
                 for f in files:
@@ -459,7 +617,7 @@ def make_handler(cfg: Config, storage: Storage, service: ScanService):
                 self._json({"enabled": bool(cfg.iso.dir), "port": cfg.iso.port,
                             "max_gb": cfg.iso.max_gb, "files": files})
             elif path == "/api/status":
-                self._json({
+                data = {
                     "running": service.running,
                     "next_run": service.next_run,
                     "networks": cfg.scan.networks,
@@ -480,8 +638,25 @@ def make_handler(cfg: Config, storage: Storage, service: ScanService):
                     "next_ups_poll": service.next_ups_poll,
                     "ups_interval_minutes": cfg.ups.interval_minutes,
                     "clickhouse": bool(cfg.clickhouse.url),
-                })
+                }
+                allowed = self._allowed_ips()
+                if allowed is not None:
+                    data["networks"] = []
+                    data["collecting"] = [ip for ip in data["collecting"] if ip in allowed]
+                    data["resolving_hosts"] = [ip for ip in data["resolving_hosts"] if ip in allowed]
+                    data["polling_switches"] = []
+                    data["polling_sensors"] = []
+                    data["polling_ups"] = []
+                    data["next_switch_poll"] = None
+                    data["next_sensor_poll"] = None
+                    data["next_ups_poll"] = None
+                    r = data.get("running")
+                    if isinstance(r, dict):
+                        data["running"] = {"started": r.get("started"), "count": r.get("count")}
+                self._json(data)
             elif path == "/api/switches":
+                if not self._require_admin():
+                    return
                 self._json({
                     "switches": storage.switches(),
                     "defaults": {
@@ -494,6 +669,8 @@ def make_handler(cfg: Config, storage: Storage, service: ScanService):
                     },
                 })
             elif path == "/api/sensors":
+                if not self._require_admin():
+                    return
                 self._json({
                     "sensors": storage.sensors(),
                     "defaults": {
@@ -503,6 +680,8 @@ def make_handler(cfg: Config, storage: Storage, service: ScanService):
                     },
                 })
             elif path == "/api/ups":
+                if not self._require_admin():
+                    return
                 self._json({
                     "ups": storage.ups(),
                     "defaults": {
@@ -512,6 +691,8 @@ def make_handler(cfg: Config, storage: Storage, service: ScanService):
                     },
                 })
             elif path == "/api/switch_ports":
+                if not self._require_admin():
+                    return
                 q = parse_qs(urlparse(self.path).query)
                 try:
                     sid = int((q.get("id") or ["0"])[0])
@@ -527,6 +708,8 @@ def make_handler(cfg: Config, storage: Storage, service: ScanService):
                     "fdb": storage.switch_fdb(sid, limit=500),
                 })
             elif path == "/api/mac_lookup":
+                if not self._require_admin():
+                    return
                 mac = parse_qs(urlparse(self.path).query).get("mac", [""])[0]
                 self._json({"mac": mac, "matches": storage.mac_lookup(mac)})
             else:
@@ -538,6 +721,8 @@ def make_handler(cfg: Config, storage: Storage, service: ScanService):
             parsed = urlparse(self.path)
             path = parsed.path
             if path == "/api/iso/upload":
+                if not self._require_admin():
+                    return
                 self._upload(parse_qs(parsed.query))
                 return
             body = self._body()
@@ -545,6 +730,8 @@ def make_handler(cfg: Config, storage: Storage, service: ScanService):
                 self._json({"error": "ожидается JSON"}, 400)
                 return
             if path == "/api/scan":
+                if not self._require_admin():
+                    return
                 targets = body.get("targets")
                 if isinstance(targets, str):
                     targets = [t for t in targets.replace(",", " ").split() if t]
@@ -554,13 +741,16 @@ def make_handler(cfg: Config, storage: Storage, service: ScanService):
                 ok, msg = service.start_async(targets or None)
                 self._json({"ok": ok, "message": msg}, 200 if ok else 409)
             elif path == "/api/note":
+                ip = str(body.get("ip", ""))
+                if not self._host_access(ip):
+                    return
                 name, note, rack = body.get("name"), body.get("note"), body.get("rack")
-                ok = storage.set_meta(str(body.get("ip", "")), name if isinstance(name, str) else None,
+                ok = storage.set_meta(ip, name if isinstance(name, str) else None,
                                       note if isinstance(note, str) else None,
                                       rack if isinstance(rack, str) else None)
                 self._json({"ok": ok}, 200 if ok else 404)
             elif path in ("/api/creds", "/api/collect", "/api/media", "/api/autoinstall", "/api/tunnel", "/api/console",
-                          "/api/power", "/api/uid",
+                          "/api/power", "/api/uid", "/api/users", "/api/users/update", "/api/users/delete",
                           "/api/switches", "/api/switches/update", "/api/switches/delete", "/api/switches/poll",
                           "/api/sensors", "/api/sensors/update", "/api/sensors/delete", "/api/sensors/poll",
                           "/api/ups", "/api/ups/update", "/api/ups/delete", "/api/ups/poll",
@@ -569,6 +759,11 @@ def make_handler(cfg: Config, storage: Storage, service: ScanService):
                 if not cfg.web.password and cfg.web.listen not in ("127.0.0.1", "localhost", "::1"):
                     self._json({"error": "Операция отключена: задайте пароль панели (web.password)"}, 403)
                     return
+                if path in ("/api/switches", "/api/switches/update", "/api/switches/delete", "/api/switches/poll",
+                            "/api/sensors", "/api/sensors/update", "/api/sensors/delete", "/api/sensors/poll",
+                            "/api/ups", "/api/ups/update", "/api/ups/delete", "/api/ups/poll"):
+                    if not self._require_admin():
+                        return
                 if path == "/api/creds":
                     self._creds(body)
                 elif path == "/api/media":
@@ -583,6 +778,12 @@ def make_handler(cfg: Config, storage: Storage, service: ScanService):
                     self._tunnel(body)
                 elif path == "/api/console":
                     self._console(body)
+                elif path == "/api/users":
+                    self._users_create(body)
+                elif path == "/api/users/update":
+                    self._users_update(body)
+                elif path == "/api/users/delete":
+                    self._users_delete(body)
                 elif path == "/api/switches":
                     data = dict(body)
                     data.setdefault("snmp_version", cfg.switches.snmp_version)
@@ -702,11 +903,12 @@ def make_handler(cfg: Config, storage: Storage, service: ScanService):
                     self._json({"ok": ok, "message": msg}, 200 if ok else 409)
                 elif path == "/api/hostnet":
                     ip = str(body.get("ip", ""))
-                    if not storage.host_exists(ip):
-                        self._json({"ok": False, "message": "Хост не найден"}, 404)
+                    if not self._host_access(ip):
                         return
                     err = storage.set_host_network(ip, body, source="manual")
                     if err:
+                        if not self._is_admin() and ("уже назначен" in err or "адрес BMC" in err):
+                            err = "IP-адрес уже занят другим сервером"
                         self._json({"ok": False, "message": err}, 400)
                         return
                     if storage.get_host_network(ip).get("host_ip"):
@@ -716,15 +918,19 @@ def make_handler(cfg: Config, storage: Storage, service: ScanService):
                     ips = None
                     if not body.get("all"):
                         ip = str(body.get("ip", ""))
-                        if not storage.host_exists(ip):
-                            self._json({"ok": False, "message": "Хост не найден"}, 404)
+                        if not self._host_access(ip):
                             return
                         ips = [ip]
+                    else:
+                        if not self._require_admin():
+                            return
                     ok, msg = service.resolve_hosts_async(ips)
                     self._json({"ok": ok, "message": msg}, 200 if ok else 409)
                 else:
                     self._collect(body)
             elif path == "/api/iso/delete":
+                if not self._require_admin():
+                    return
                 if not self._open_ok():
                     return
                 name = str(body.get("name", ""))
@@ -735,7 +941,13 @@ def make_handler(cfg: Config, storage: Storage, service: ScanService):
                 os.remove(os.path.join(cfg.iso.dir, name))
                 self._json({"ok": True})
             elif path == "/api/delete":
-                ok = storage.delete_host(str(body.get("ip", "")))
+                if not self._require_admin():
+                    return
+                ip = str(body.get("ip", ""))
+                ok = storage.delete_host(ip)
+                if ok:
+                    service.consoles.close(ip=ip)
+                    service.tunnels.close(ip=ip)
                 self._json({"ok": ok}, 200 if ok else 404)
             else:
                 self._json({"error": "not found"}, 404)
